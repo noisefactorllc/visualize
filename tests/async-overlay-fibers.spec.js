@@ -17,7 +17,7 @@
  * a silent fallback cannot stand in for the backend under test.
  */
 import { test, expect } from '@playwright/test'
-import { installHandfishLocal } from './handfishLocal.js'
+import { installHandfishLocal, routeEngineLocal } from './handfishLocal.js'
 
 const SCALE = Number(process.env.PW_TIMEOUT_SCALE || '1')
 
@@ -31,6 +31,7 @@ const PROBE_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density:
 async function runBackendCase(page, preferWebGPU) {
     const pageErrors = []
     page.on('pageerror', err => pageErrors.push(String(err)))
+    await routeEngineLocal(page)
     await page.goto('/')
 
     // The boot downloads the engine core from the CDN. The fibers effect
