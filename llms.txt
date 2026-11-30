@@ -155,6 +155,9 @@ Agent tool errors (exit code 2, `error.code`):
   server refused a request (the message says why).
 - `ISLAND`: a `transfer` to or from a Layers session. Layers shares nothing
   with the other apps.
+- `VERSION_MISMATCH`: a `transfer` between sessions that use different versions
+  of the program language is refused. Work in each session with its own
+  commands.
 - `IMAGE_FAILED`, `NO_DOCUMENT`, `USAGE`, `INVALID_JSON`: an image transfer
   failed, a document is missing, or the command line was wrong.
 - `CONNECT_FAILED`, `RATE_LIMITED`: `join` could not reach the session server,

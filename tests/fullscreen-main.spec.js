@@ -68,5 +68,5 @@ test('fullscreen hides the cursor over the whole screen', async ({ page }) => {
     // Leaving fullscreen brings the cursor back.
     await page.locator('body').press('Escape')
     await page.waitForFunction(() => !document.fullscreenElement)
-    expect(await canvasCursor()).toBe(before)
+    await expect(page.locator('#main-canvas')).toHaveCSS('cursor', before)
 })

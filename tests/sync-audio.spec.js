@@ -194,8 +194,8 @@ test('audio settings expose Sync discovery and native selection without micropho
 test('initial deck loading cannot reset an active Sync audio status', async ({ page }) => {
     await page.route(url => url.pathname === '/js/noisemaker/deck.js' && !url.searchParams.has('ungated'), route => route.fulfill({
         contentType: 'text/javascript',
-        body: `import { Deck as RealDeck, isHeavyDsl } from './deck.js?ungated';
-            export { isHeavyDsl };
+        body: `import { Deck as RealDeck, isHeavyDsl, schedulerBeatOriginMs } from './deck.js?ungated';
+            export { isHeavyDsl, schedulerBeatOriginMs };
             const initialLoad = new Promise(resolve => { window.finishInitialDeckLoad = resolve; });
             export class Deck extends RealDeck {
                 async load(...args) { await initialLoad; return super.load(...args); }

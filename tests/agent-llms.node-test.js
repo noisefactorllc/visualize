@@ -90,6 +90,12 @@ test('llms.txt describes the Seance route first and uses no em dash', async () =
     }
 })
 
+test('the agent tool error contract includes a refused cross-version transfer', async () => {
+    const llms = await readFile(LLMS_PATH, 'utf8')
+    const toolErrors = (llms.split('Agent tool errors (exit code 2, `error.code`):')[1] || '').split('\n### ')[0]
+    assert.match(toolErrors, /^- `VERSION_MISMATCH`:/m)
+})
+
 test('commands that act on the person\'s browser or touch their stored data are not remote', () => {
     const local = Object.keys(SCHEMAS).filter(name => !REMOTE.has(name)).sort()
     assert.deepEqual(local, ['listScenes', 'listUserEffects', 'record', 'scene', 'setAudio', 'setAudioInput',
