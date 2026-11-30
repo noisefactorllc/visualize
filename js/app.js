@@ -566,11 +566,20 @@ async function boot() {
     const tapBtn = tempoBar.querySelector('.tempo-bar__tap')
     if (tapBtn) setTooltip(tapBtn, 'Tap tempo (T)')
     const mainLoopDerivedEl = $('main-loop-derived')
-    let loopAnchorMs = performance.now()
+    function schedulerBeatOriginMs(nowMs = performance.now()) {
+        if (typeof scheduler.beatPhase === 'function' && Number.isFinite(scheduler.beatIntervalMs)) {
+            const frac = scheduler.beatPhase(nowMs)
+            if (Number.isFinite(frac)) {
+                return nowMs - frac * scheduler.beatIntervalMs
+            }
+        }
+        return nowMs
+    }
+    let loopAnchorMs = schedulerBeatOriginMs()
 
     function applyPhaseToDecks(phase, { reset = false, anchorMs = null } = {}) {
         const nextAnchor = reset
-            ? (Number.isFinite(anchorMs) ? anchorMs : performance.now())
+            ? (Number.isFinite(anchorMs) ? anchorMs : schedulerBeatOriginMs())
             : loopAnchorMs
         if (reset) loopAnchorMs = nextAnchor
         state.decks.A.setPhaseOffset(phase, { reset, anchorMs: nextAnchor })
@@ -580,6 +589,9 @@ async function boot() {
     function applyLoopFromBpm() {
         const sec = scheduler.barSeconds()
         state.loopDuration = sec
+        if (state.decks.A.phaseOffset === 0 && state.decks.B.phaseOffset === 0) {
+            loopAnchorMs = schedulerBeatOriginMs()
+        }
         state.decks.A.setBaseLoopDuration(sec)
         state.decks.B.setBaseLoopDuration(sec)
         state.decks.A.syncTimeOrigin(loopAnchorMs)
@@ -602,7 +614,7 @@ async function boot() {
             const reset = Boolean(meta?.reset)
             applyPhaseToDecks(phase, {
                 reset,
-                anchorMs: reset ? performance.now() : loopAnchorMs,
+                anchorMs: reset ? schedulerBeatOriginMs() : loopAnchorMs,
             })
         })
     }
@@ -622,7 +634,7 @@ async function boot() {
         if (action === 'restart') {
             scheduler.resetPhase()
             if (typeof scheduler.onPhaseChange !== 'function') {
-                applyPhaseToDecks(0, { reset: true, anchorMs: performance.now() })
+                applyPhaseToDecks(0, { reset: true, anchorMs: schedulerBeatOriginMs() })
             }
             scheduler.start()
         } else if (action === 'resume') {
@@ -1556,7 +1568,7 @@ async function boot() {
         const phaseSlider = tempoBar.querySelector('.tempo-bar__phase-slider')
         if (phaseResetBtn) {
             phaseResetBtn.addEventListener('click', () => {
-                applyPhaseToDecks(0, { reset: true, anchorMs: performance.now() })
+                applyPhaseToDecks(0, { reset: true, anchorMs: schedulerBeatOriginMs() })
             })
         }
         if (phaseSlider) {

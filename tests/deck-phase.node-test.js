@@ -130,7 +130,19 @@ test('Deck paused async phase scrub preserves base time across rapid moves and i
     assert.equal(engine.lastTime, 0)
 })
 
-test('app.js wires phase changes via scheduler.onPhaseChange without reading private _lastBeatMs', () => {
+test('app.js wires phase changes via scheduler.onPhaseChange and aligns beat origin via public beatPhase without _lastBeatMs', () => {
     assert.match(appSource, /scheduler\.onPhaseChange/)
+    assert.match(appSource, /scheduler\.beatPhase/)
     assert.doesNotMatch(appSource, /scheduler\._lastBeatMs/)
+
+    // Verify the exact beat-alignment math: at BPM 120 (500ms beat, 8s bar at /4)
+    // and boot 250ms past beat 0 (beatPhase = 0.5), deck normalized time is 0.03125.
+    const { deck, engine } = createDeckHarness({ isRunning: true })
+    const bootNow = 10_250
+    const beatIntervalMs = 500
+    const beatPhase = 0.5
+    const originMs = bootNow - beatPhase * beatIntervalMs
+    deck.syncTimeOrigin(originMs)
+    assert.equal(engine._loopStartTime, 10_000)
+    assert.ok(Math.abs(engine.normalizedTimeAt(bootNow) - 0.03125) < 1e-9)
 })
