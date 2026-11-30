@@ -44,11 +44,11 @@ function createDeckHarness({ isRunning = true, asyncRender = false } = {}) {
         extractEffectNamesFromDsl: () => [],
         extractEffectsFromDsl: () => [],
     })
-    const Deck = vm.runInContext(deckSource + '\nDeck', context)
-    const deck = new Deck({}, { id: 'deckA', loopDuration: 8 })
+    const exports = vm.runInContext(deckSource + '\n({ Deck, schedulerBeatOriginMs })', context)
+    const deck = new exports.Deck({}, { id: 'deckA', loopDuration: 8 })
     deck.setBaseLoopDuration(8)
     deck.syncTimeOrigin(10_000)
-    return { deck, engine, rendered }
+    return { deck, engine, rendered, schedulerBeatOriginMs: exports.schedulerBeatOriginMs }
 }
 
 test('Deck.setPhaseOffset shifts normalized time across 0..1 with wrap and zero drift', () => {
@@ -130,18 +130,22 @@ test('Deck paused async phase scrub preserves base time across rapid moves and i
     assert.equal(engine.lastTime, 0)
 })
 
-test('app.js wires phase changes via scheduler.onPhaseChange and aligns beat origin via public beatPhase without _lastBeatMs', () => {
+test('app.js wires phase changes via scheduler.onPhaseChange and aligns beat origin via Handfish numeric beatPhase getter without _lastBeatMs', () => {
     assert.match(appSource, /scheduler\.onPhaseChange/)
-    assert.match(appSource, /scheduler\.beatPhase/)
+    assert.match(appSource, /schedulerBeatOriginMs\(scheduler/)
     assert.doesNotMatch(appSource, /scheduler\._lastBeatMs/)
 
-    // Verify the exact beat-alignment math: at BPM 120 (500ms beat, 8s bar at /4)
-    // and boot 250ms past beat 0 (beatPhase = 0.5), deck normalized time is 0.03125.
-    const { deck, engine } = createDeckHarness({ isRunning: true })
+    // Execute the actual production helper against a Handfish BeatScheduler-shaped
+    // object where `beatPhase` is a numeric getter (not a callable method).
+    const { deck, engine, schedulerBeatOriginMs } = createDeckHarness({ isRunning: true })
     const bootNow = 10_250
-    const beatIntervalMs = 500
-    const beatPhase = 0.5
-    const originMs = bootNow - beatPhase * beatIntervalMs
+    const handfishLikeScheduler = {
+        beatIntervalMs: 500,
+        get beatPhase() { return 0.5 }, // 250ms into a 500ms beat at BPM 120
+    }
+    assert.equal(typeof handfishLikeScheduler.beatPhase, 'number')
+    const originMs = schedulerBeatOriginMs(handfishLikeScheduler, bootNow)
+    assert.equal(originMs, 10_000)
     deck.syncTimeOrigin(originMs)
     assert.equal(engine._loopStartTime, 10_000)
     assert.ok(Math.abs(engine.normalizedTimeAt(bootNow) - 0.03125) < 1e-9)

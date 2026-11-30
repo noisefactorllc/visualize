@@ -78,6 +78,23 @@ export function toFiniteNumber(value) {
     return typeof n === 'number' && Number.isFinite(n) ? n : null
 }
 
+/**
+ * Derive the beat-aligned loop origin timestamp (ms) from a BeatScheduler's
+ * public API (`beatPhase` numeric getter or function + `beatIntervalMs`)
+ * without touching private scheduler fields.
+ */
+export function schedulerBeatOriginMs(scheduler, nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()) {
+    if (!scheduler) return nowMs
+    const frac = typeof scheduler.beatPhase === 'function'
+        ? scheduler.beatPhase(nowMs)
+        : scheduler.beatPhase
+    const interval = scheduler.beatIntervalMs
+    if (Number.isFinite(frac) && Number.isFinite(interval)) {
+        return nowMs - frac * interval
+    }
+    return nowMs
+}
+
 export class Deck {
     constructor(canvas, options = {}) {
         this.id = options.id || 'deck'
