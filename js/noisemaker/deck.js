@@ -125,6 +125,12 @@ export class Deck {
         this._imageTools = null
         this._currentName = ''
         this._speed = 1
+        this._phaseOffset = 0
+        this._loopAnchorMs = null
+        this._pausedBaseTime = null
+        this._lastPausedRenderedTime = null
+        this._pendingPausedTime = null
+        this._pausedRenderInFlight = false
         this._pixelDensity = 1.0    // 1.0 = full mainRes; 0.5 = half-res buffer upscaled
 
         // Per-deck rebind state. originalDsl is the pristine DSL from
@@ -259,7 +265,10 @@ export class Deck {
         if (this._initialized) return
         await this._renderer.loadManifest()
         await registerCuratedEffects(this._renderer, { getEffect, Effect, registerNamespace, registerEffect, unregisterEffect })
-        this._renderer.setLoopDuration(this.loopDuration)
+        this._renderer.setLoopDuration(this.loopDuration / this._speed)
+        if (this._loopAnchorMs !== null || this._phaseOffset !== 0) {
+            this._applyPhaseOffset({ renderIfPaused: false })
+        }
         this._initialized = true
     }
 
@@ -424,6 +433,11 @@ export class Deck {
         return this._speed
     }
 
+    /** Current normalized phase offset in [0, 1]. */
+    get phaseOffset() {
+        return this._phaseOffset
+    }
+
     /**
      * Set effective playback speed by adjusting loop duration.
      * speed > 1 = faster (shorter loop), < 1 = slower.
@@ -434,6 +448,9 @@ export class Deck {
         this._speed = Math.max(0.05, s)
         const dur = this.loopDuration / this._speed
         this._renderer.setLoopDuration(dur)
+        if (this._loopAnchorMs !== null || this._phaseOffset !== 0) {
+            this._applyPhaseOffset({ renderIfPaused: false })
+        }
     }
 
     /**
@@ -452,7 +469,123 @@ export class Deck {
     syncTimeOrigin(originMs) {
         const ms = toFiniteNumber(originMs)
         if (ms === null) return
-        this._renderer._loopStartTime = ms
+        this._loopAnchorMs = ms
+        this._applyPhaseOffset({ renderIfPaused: false })
+    }
+
+    /**
+     * Apply a normalized loop phase offset in [0, 1] relative to the deck's
+     * current effective loop duration (loopDuration / speed). Endpoint 1 wraps
+     * to the same phase as 0; reset re-anchors the loop origin and zeroes
+     * phase. When the deck is paused/frozen, schedules a coalesced render at
+     * the offset normalized time.
+     */
+    setPhaseOffset(phase, { reset = false, anchorMs = null } = {}) {
+        const n = toFiniteNumber(phase)
+        if (n === null) return
+        const prevWrapped = this._wrappedPhase(this._phaseOffset)
+        this._phaseOffset = Math.max(0, Math.min(1, n))
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (reset) {
+            this._loopAnchorMs = toFiniteNumber(anchorMs) ?? now
+        } else if (this._loopAnchorMs === null) {
+            this._loopAnchorMs = toFiniteNumber(anchorMs)
+                ?? toFiniteNumber(this._renderer?._loopStartTime)
+                ?? now
+        }
+        this._applyPhaseOffset({ reset: Boolean(reset), prevWrapped, renderIfPaused: true })
+    }
+
+    _wrappedPhase(phase) {
+        const clamped = Math.max(0, Math.min(1, phase))
+        return clamped === 1 ? 0 : clamped
+    }
+
+    _applyPhaseOffset({ reset = false, prevWrapped = null, renderIfPaused = false } = {}) {
+        const renderer = this._renderer
+        if (!renderer) return
+        const fallbackDur = this.loopDuration / this._speed
+        const duration = toFiniteNumber(renderer.loopDuration)
+        const effectiveDuration = duration !== null && duration > 0 ? duration : fallbackDur
+        if (!Number.isFinite(effectiveDuration) || effectiveDuration <= 0) return
+
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (this._loopAnchorMs === null) {
+            this._loopAnchorMs = toFiniteNumber(renderer._loopStartTime) ?? now
+        }
+
+        const nextWrapped = this._wrappedPhase(this._phaseOffset)
+        renderer._loopStartTime = this._loopAnchorMs - (nextWrapped * effectiveDuration * 1000)
+
+        if (renderer.isRunning !== false) {
+            this._pausedBaseTime = null
+            this._lastPausedRenderedTime = null
+            this._pendingPausedTime = null
+            return
+        }
+
+        if (renderIfPaused && typeof renderer.render === 'function') {
+            let targetTime
+            if (reset) {
+                this._pausedBaseTime = 0
+                targetTime = 0
+            } else {
+                const externalAdvance = !this._pausedRenderInFlight &&
+                    this._lastPausedRenderedTime !== null &&
+                    Number.isFinite(renderer.lastTime) &&
+                    Math.abs(renderer.lastTime - this._lastPausedRenderedTime) > 1e-9
+                if (this._pausedBaseTime === null || externalAdvance) {
+                    if (prevWrapped !== null && Number.isFinite(renderer.lastTime)) {
+                        this._pausedBaseTime = ((renderer.lastTime - prevWrapped) % 1 + 1) % 1
+                    } else {
+                        const elapsed = Math.max(0, (now - this._loopAnchorMs) / 1000)
+                        this._pausedBaseTime = (elapsed % effectiveDuration) / effectiveDuration
+                    }
+                }
+                targetTime = (this._pausedBaseTime + nextWrapped) % 1
+            }
+            this._schedulePausedRender(renderer, targetTime)
+        }
+    }
+
+    _schedulePausedRender(renderer, targetTime) {
+        this._pendingPausedTime = targetTime
+        if (this._pausedRenderInFlight) return
+        this._drainPausedRender(renderer)
+    }
+
+    _drainPausedRender(renderer) {
+        if (this._pendingPausedTime === null) return
+        if (this._disposed || this._renderer !== renderer || renderer.isRunning !== false) {
+            this._pendingPausedTime = null
+            return
+        }
+        const time = this._pendingPausedTime
+        this._pendingPausedTime = null
+        let result
+        try {
+            result = renderer.render(time)
+        } catch {
+            return
+        }
+        if (result && typeof result.then === 'function') {
+            this._pausedRenderInFlight = true
+            result.then(
+                () => {
+                    if (this._disposed || this._renderer !== renderer) return
+                    this._pausedRenderInFlight = false
+                    this._lastPausedRenderedTime = time
+                    this._drainPausedRender(renderer)
+                },
+                () => {
+                    if (this._disposed || this._renderer !== renderer) return
+                    this._pausedRenderInFlight = false
+                    this._drainPausedRender(renderer)
+                }
+            )
+        } else {
+            this._lastPausedRenderedTime = time
+        }
     }
 
     /**

@@ -566,24 +566,46 @@ async function boot() {
     const tapBtn = tempoBar.querySelector('.tempo-bar__tap')
     if (tapBtn) setTooltip(tapBtn, 'Tap tempo (T)')
     const mainLoopDerivedEl = $('main-loop-derived')
+    let loopAnchorMs = performance.now()
+
+    function applyPhaseToDecks(phase, { reset = false, anchorMs = null } = {}) {
+        const nextAnchor = reset
+            ? (Number.isFinite(anchorMs) ? anchorMs : performance.now())
+            : loopAnchorMs
+        if (reset) loopAnchorMs = nextAnchor
+        state.decks.A.setPhaseOffset(phase, { reset, anchorMs: nextAnchor })
+        state.decks.B.setPhaseOffset(phase, { reset, anchorMs: nextAnchor })
+    }
 
     function applyLoopFromBpm() {
         const sec = scheduler.barSeconds()
         state.loopDuration = sec
         state.decks.A.setBaseLoopDuration(sec)
         state.decks.B.setBaseLoopDuration(sec)
-        state.decks.A.syncTimeOrigin(scheduler._lastBeatMs)
-        state.decks.B.syncTimeOrigin(scheduler._lastBeatMs)
+        state.decks.A.syncTimeOrigin(loopAnchorMs)
+        state.decks.B.syncTimeOrigin(loopAnchorMs)
         if (mainLoopDerivedEl) {
             mainLoopDerivedEl.textContent =
                 `${sec.toFixed(2)}s — ${scheduler.bpm.toFixed(1)} BPM ÷ ${scheduler.divider} (one bar = ${(60 / scheduler.bpm).toFixed(2)}s)`
         }
     }
     applyLoopFromBpm()
+    if (Number.isFinite(scheduler.phaseOffset) && scheduler.phaseOffset !== 0) {
+        applyPhaseToDecks(scheduler.phaseOffset, { reset: false })
+    }
     // tempo-bar mirrors bpm/divider into its own DOM + fires change/dividerchange;
     // we only need the deck-loop side effect (the component handles the inputs).
     scheduler.onChange(() => applyLoopFromBpm())
     scheduler.onDividerChange(() => applyLoopFromBpm())
+    if (typeof scheduler.onPhaseChange === 'function') {
+        scheduler.onPhaseChange((phase, meta) => {
+            const reset = Boolean(meta?.reset)
+            applyPhaseToDecks(phase, {
+                reset,
+                anchorMs: reset ? performance.now() : loopAnchorMs,
+            })
+        })
+    }
 
     midi.onBpm((bpm) => {
         if (!midi.followClock) return
@@ -599,6 +621,9 @@ async function boot() {
         const action = transportAction(kind, { running: scheduler.running })
         if (action === 'restart') {
             scheduler.resetPhase()
+            if (typeof scheduler.onPhaseChange !== 'function') {
+                applyPhaseToDecks(0, { reset: true, anchorMs: performance.now() })
+            }
             scheduler.start()
         } else if (action === 'resume') {
             scheduler.start()
@@ -1522,19 +1547,24 @@ async function boot() {
     // flash + scheduler.tap() (→ onChange → applyLoopFromBpm) all fire.
     function doTap() { tempoBar.tap() }
 
-    // Phase controls — scheduler is the single source of truth for time; deck
-    // renderers derive their origin from it. The component's reset button and
-    // phase slider mutate scheduler phase (_lastBeatMs); these listeners run
-    // AFTER the component's own (registered later, during boot) and re-anchor
-    // both decks to the new origin. Same two events the inline controls used.
-    function syncDecksToScheduler() {
-        state.decks.A.syncTimeOrigin(scheduler._lastBeatMs)
-        state.decks.B.syncTimeOrigin(scheduler._lastBeatMs)
+    // Phase controls — when <tempo-bar> provides scheduler.onPhaseChange, both
+    // slider input and phase reset route through the public callback wired
+    // above. Keep a transitional DOM-event fallback for older shared bundles
+    // without onPhaseChange so decks never depend on private scheduler fields.
+    if (typeof scheduler.onPhaseChange !== 'function') {
+        const phaseResetBtn = tempoBar.querySelector('.tempo-bar__reset')
+        const phaseSlider = tempoBar.querySelector('.tempo-bar__phase-slider')
+        if (phaseResetBtn) {
+            phaseResetBtn.addEventListener('click', () => {
+                applyPhaseToDecks(0, { reset: true, anchorMs: performance.now() })
+            })
+        }
+        if (phaseSlider) {
+            phaseSlider.addEventListener('input', () => {
+                applyPhaseToDecks(Number(phaseSlider.value), { reset: false })
+            })
+        }
     }
-    const phaseResetBtn = tempoBar.querySelector('.tempo-bar__reset')
-    const phaseSlider = tempoBar.querySelector('.tempo-bar__phase-slider')
-    if (phaseResetBtn) phaseResetBtn.addEventListener('click', syncDecksToScheduler)
-    if (phaseSlider) phaseSlider.addEventListener('input', syncDecksToScheduler)
 
     // Per-beat side effects (the beat dots are now internal to <tempo-bar>):
     // beat-driven strobe + the live deck's quarter-note pulse glow. Driven by
