@@ -15,9 +15,16 @@ const SCALE = Number(process.env.PW_TIMEOUT_SCALE || '1')
 test.describe.configure({ mode: 'serial', timeout: 120_000 * SCALE })
 installHandfishLocal(test)
 
-const STATELESS_OSC_DSL = `search synth
-osc(freq: 2, speed: 1, mode: sine).write(o0)
-render(o0)`
+const STATELESS_OSC_DSL = [
+    'search synth, filter',
+    '',
+    'let sweep = osc(type: oscKind.saw, min: 0, max: 360)',
+    'perlin(scale: 40, octaves: 2)',
+    '  .adjust(mode: hsv, rotation: sweep, hueRange: 100)',
+    '  .write(o0)',
+    '',
+    'render(o0)',
+].join('\n')
 
 async function setPhaseSlider(page, value) {
     await page.locator('tempo-bar .tempo-bar__phase-slider').evaluate((el, v) => {
