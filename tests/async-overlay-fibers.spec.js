@@ -15,6 +15,12 @@
  * deck running the fibers overlay must present worm strands over its solid
  * base color. Each case reports the backend the engine actually built, so
  * a silent fallback cannot stand in for the backend under test.
+ *
+ * The overlay must also trace from the program's own DSL arguments, not
+ * from the effect's defaults: the engine's initial compile and hot
+ * recompile both deliver each pass's compiled uniforms to asyncInit, so a
+ * program at seed 42 retraces a different layout from the same program at
+ * seed 1, and reloading the seed-1 program traces the first layout again.
  */
 import { test, expect } from '@playwright/test'
 import { installHandfishLocal, routeEngineLocal } from './handfishLocal.js'
@@ -97,3 +103,118 @@ test('a fibers asyncInit overlay presents over the base on WebGL2', async ({ pag
     expect(result.deviatingFraction, 'the fibers overlay uploaded and shows over the solid base').toBeGreaterThan(0.01)
     expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toEqual([])
 })
+
+// Same program at a different compiled seed: the overlay must retrace from
+// the DSL seed on compile, not from the effect's defaults. Before the engine
+// delivered each pass's compiled uniforms to asyncInit, every compile drew
+// the default seed's layout, so both seeds rendered identical frames.
+const SEED_ONE_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1, seed: 1)\n.write(o0)\nrender(o0)'
+const SEED_42_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1, seed: 42)\n.write(o0)\nrender(o0)'
+// Same parameters written differently, so the third load recompiles instead
+// of matching an earlier program string: the overlay must return to the
+// seed-1 layout, which fails while a compile path still drops the params.
+const SEED_ONE_RELOAD_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1.0, seed: 1)\n.write(o0)\nrender(o0)'
+
+async function runSeedCase(page, preferWebGPU) {
+    const pageErrors = []
+    page.on('pageerror', err => pageErrors.push(String(err)))
+    await routeEngineLocal(page)
+    await page.goto('/')
+
+    await page.waitForFunction(() =>
+        !!window.__visualize?.decks?.A && !!window.__visualize?.decks?.B,
+        null, { timeout: 60_000 * SCALE })
+
+    const result = await page.evaluate(async ({ preferWebGPU, dsls }) => {
+        const { Deck } = await import('/js/noisemaker/deck.js')
+
+        const canvas = document.createElement('canvas')
+        const deck = new Deck(canvas, { preferWebGPU, id: 'probe', width: 128, height: 128 })
+        await deck.init()
+
+        const probe = document.createElement('canvas')
+        probe.width = 128
+        probe.height = 128
+        const ctx = probe.getContext('2d', { willReadFrequently: true })
+
+        // Mean absolute RGB difference per channel over the deck frame.
+        const meanAbsDiff = (a, b) => {
+            let sum = 0
+            for (let i = 0; i < a.length; i += 4) {
+                sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
+            }
+            return sum / (a.length * 3 / 4)
+        }
+        // Fraction of pixels deviating from the solid #404040 base by more
+        // than 16 on any RGB channel, as in the overlay-present cases above.
+        const deviatingFraction = frame => {
+            let deviating = 0
+            for (let i = 0; i < frame.length; i += 4) {
+                const d = Math.max(Math.abs(frame[i] - 0x40), Math.abs(frame[i + 1] - 0x40), Math.abs(frame[i + 2] - 0x40))
+                if (d > 16) deviating++
+            }
+            return deviating / (128 * 128)
+        }
+        const snap = () => {
+            ctx.clearRect(0, 0, 128, 128)
+            ctx.drawImage(deck.canvas, 0, 0, 128, 128)
+            return Array.from(ctx.getImageData(0, 0, 128, 128).data)
+        }
+
+        // Worm tracing is async (fire-and-forget with progressive uploads),
+        // so poll until the overlay is visible and two consecutive frames
+        // agree, then return the settled frame.
+        const settle = async dsl => {
+            const load = await deck.load(dsl, 'seed probe')
+            if (!load?.success) return { loadError: load?.error?.message || 'load failed' }
+            const deadline = performance.now() + 40000
+            let prev = snap()
+            for (;;) {
+                if (performance.now() > deadline) return { loadError: null, timedOut: true, deviatingFraction: deviatingFraction(prev) }
+                await new Promise(r => setTimeout(r, 250))
+                const current = snap()
+                if (deviatingFraction(current) > 0.01 && meanAbsDiff(current, prev) < 0.25) {
+                    return { loadError: null, deviatingFraction: deviatingFraction(current), frame: current }
+                }
+                prev = current
+            }
+        }
+
+        const first = await settle(dsls.seedOne)
+        const second = await settle(dsls.seed42)
+        const reload = await settle(dsls.seedOneReload)
+        const backend = deck._renderer.pipeline?.backend?.getName?.() ?? null
+        deck.dispose()
+
+        const frames = [first, second, reload]
+        if (frames.some(f => f.loadError)) {
+            return { backend, loadError: frames.map(f => f.loadError).find(Boolean) }
+        }
+        if (frames.some(f => f.timedOut || !f.frame)) {
+            return { backend, loadError: null, timedOut: true, deviatingFraction: Math.min(...frames.map(f => f.deviatingFraction)) }
+        }
+        return {
+            backend,
+            loadError: null,
+            deviatingFraction: Math.min(...frames.map(f => f.deviatingFraction)),
+            seedDiff: meanAbsDiff(second.frame, first.frame),
+            returnDiff: meanAbsDiff(reload.frame, first.frame),
+        }
+    }, { preferWebGPU, dsls: { seedOne: SEED_ONE_DSL, seed42: SEED_42_DSL, seedOneReload: SEED_ONE_RELOAD_DSL } })
+
+    return { pageErrors, result }
+}
+
+for (const [preferWebGPU, backendName] of [[true, 'WebGPU'], [false, 'WebGL2']]) {
+    test(`a compiled seed retraces the fibers overlay on ${backendName}`, async ({ page }) => {
+        const { pageErrors, result } = await runSeedCase(page, preferWebGPU)
+
+        expect(result.loadError, 'the probe compiled').toBeNull()
+        expect(result.timedOut, 'the overlay settled within the deadline').toBeFalsy()
+        expect(result.backend, `the probe rendered on ${backendName}, not a fallback`).toBe(backendName)
+        expect(result.deviatingFraction, 'the fibers overlay uploaded and shows over the solid base').toBeGreaterThan(0.01)
+        expect(result.seedDiff, 'seed 42 retraces a different layout from seed 1').toBeGreaterThan(2)
+        expect(result.returnDiff, 'reloading seed 1 traces the first layout again').toBeLessThan(1)
+        expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toEqual([])
+    })
+}
