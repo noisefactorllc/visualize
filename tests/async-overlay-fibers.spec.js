@@ -18,9 +18,10 @@
  *
  * The overlay must also trace from the program's own DSL arguments, not
  * from the effect's defaults: the engine's initial compile and hot
- * recompile both deliver each pass's compiled uniforms to asyncInit, so a
- * program at seed 42 retraces a different layout from the same program at
- * seed 1, and reloading the seed-1 program traces the first layout again.
+ * recompile both deliver each pass's compiled uniforms to asyncInit. The
+ * seed case below compiles the program at seed 42 first, so the initial
+ * compile must already show the compiled layout: it must match the seed-42
+ * reload later, and both must differ from the same program at seed 1.
  */
 import { test, expect } from '@playwright/test'
 import { installHandfishLocal, routeEngineLocal } from './handfishLocal.js'
@@ -104,16 +105,14 @@ test('a fibers asyncInit overlay presents over the base on WebGL2', async ({ pag
     expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toEqual([])
 })
 
-// Same program at a different compiled seed: the overlay must retrace from
-// the DSL seed on compile, not from the effect's defaults. Before the engine
-// delivered each pass's compiled uniforms to asyncInit, every compile drew
-// the default seed's layout, so both seeds rendered identical frames.
-const SEED_ONE_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1, seed: 1)\n.write(o0)\nrender(o0)'
+// The first load compiles seed 42, which is not the effect's default seed
+// (1): a compile path that drops the compiled params traces the default
+// layout instead, so the initial-compile frame cannot pass by accident.
 const SEED_42_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1, seed: 42)\n.write(o0)\nrender(o0)'
+const SEED_ONE_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1, seed: 1)\n.write(o0)\nrender(o0)'
 // Same parameters written differently, so the third load recompiles instead
-// of matching an earlier program string: the overlay must return to the
-// seed-1 layout, which fails while a compile path still drops the params.
-const SEED_ONE_RELOAD_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1.0, seed: 1)\n.write(o0)\nrender(o0)'
+// of matching an earlier program string.
+const SEED_42_RELOAD_DSL = 'search synth, filter\nsolid(color: #404040)\n.fibers(density: 1, alpha: 1.0, seed: 42)\n.write(o0)\nrender(o0)'
 
 async function runSeedCase(page, preferWebGPU) {
     const pageErrors = []
@@ -180,9 +179,9 @@ async function runSeedCase(page, preferWebGPU) {
             }
         }
 
-        const first = await settle(dsls.seedOne)
-        const second = await settle(dsls.seed42)
-        const reload = await settle(dsls.seedOneReload)
+        const first = await settle(dsls.seed42)
+        const second = await settle(dsls.seedOne)
+        const reload = await settle(dsls.seed42Reload)
         const backend = deck._renderer.pipeline?.backend?.getName?.() ?? null
         deck.dispose()
 
@@ -197,10 +196,14 @@ async function runSeedCase(page, preferWebGPU) {
             backend,
             loadError: null,
             deviatingFraction: Math.min(...frames.map(f => f.deviatingFraction)),
-            seedDiff: meanAbsDiff(second.frame, first.frame),
-            returnDiff: meanAbsDiff(reload.frame, first.frame),
+            // seed 42 vs seed 1, both through the hot-recompile path.
+            seedChangeDiff: meanAbsDiff(reload.frame, second.frame),
+            // The initial compile of seed 42 against the seed-42 reload: a
+            // compile path that dropped the params traced the default layout
+            // here, which differs from the compiled seed-42 reload.
+            initialSeedDiff: meanAbsDiff(first.frame, reload.frame),
         }
-    }, { preferWebGPU, dsls: { seedOne: SEED_ONE_DSL, seed42: SEED_42_DSL, seedOneReload: SEED_ONE_RELOAD_DSL } })
+    }, { preferWebGPU, dsls: { seed42: SEED_42_DSL, seedOne: SEED_ONE_DSL, seed42Reload: SEED_42_RELOAD_DSL } })
 
     return { pageErrors, result }
 }
@@ -213,8 +216,8 @@ for (const [preferWebGPU, backendName] of [[true, 'WebGPU'], [false, 'WebGL2']])
         expect(result.timedOut, 'the overlay settled within the deadline').toBeFalsy()
         expect(result.backend, `the probe rendered on ${backendName}, not a fallback`).toBe(backendName)
         expect(result.deviatingFraction, 'the fibers overlay uploaded and shows over the solid base').toBeGreaterThan(0.01)
-        expect(result.seedDiff, 'seed 42 retraces a different layout from seed 1').toBeGreaterThan(2)
-        expect(result.returnDiff, 'reloading seed 1 traces the first layout again').toBeLessThan(1)
+        expect(result.seedChangeDiff, 'seed 42 retraces a different layout from seed 1 on recompile').toBeGreaterThan(2)
+        expect(result.initialSeedDiff, 'the initial compile already traced the compiled seed 42, not the default layout').toBeLessThan(1)
         expect(pageErrors, `page errors: ${pageErrors.join('; ')}`).toEqual([])
     })
 }
