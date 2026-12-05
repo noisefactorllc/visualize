@@ -13,7 +13,7 @@
  * deck reports the load as failed and keeps the accepted program.
  *
  * This pins the contract at the product boundary, on the product's own
- * Deck, on both supported backends: the failed load reports failure, the
+ * Deck, on each supported backend: the failed load reports failure, the
  * accepted pipeline stays installed, the deck keeps advancing frames, and
  * the canvas keeps showing the accepted program's pixels.
  */
@@ -57,7 +57,7 @@ async function runBackendCase(page, preferWebGPU) {
                     namespace: 'synth',
                     func: 'failingInitProbe',
                     tags: ['noise'],
-                    description: 'Throws inside asyncInit, once per failed recompile',
+                    description: 'Throws inside asyncInit on a failed recompile',
                     shaders: {
                         failingInitProbeFrag: {
                             glsl: '#version 300 es\nprecision highp float;\nout vec4 fragColor;\nvoid main() { fragColor = vec4(0.0, 1.0, 0.0, 1.0); }',
@@ -93,7 +93,7 @@ async function runBackendCase(page, preferWebGPU) {
         const load = await deck.load(acceptedDsl, 'restore probe')
         if (!load.success) throw new Error(`the accepted program failed to compile: ${load.error}`)
 
-        // Sample the deck's canvas into a 2D probe canvas and return the
+        // Sample the deck's canvas into a probe canvas and return the
         // fraction of pixels that are not the accepted program's red.
         const probeCanvas = document.createElement('canvas')
         probeCanvas.width = 32
@@ -111,7 +111,7 @@ async function runBackendCase(page, preferWebGPU) {
             return deviating / (32 * 32)
         }
         // A failed compile skips the accepted pipeline's renders while the
-        // candidate's shaders compile, so both checks below must tolerate
+        // candidate's shaders compile, so the checks below must tolerate
         // that pause and wait for rendering to resume.
         const pollUntil = async (check, deadlineMs) => {
             const deadline = performance.now() + deadlineMs
