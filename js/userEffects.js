@@ -133,6 +133,12 @@ export function validatePortableDefinition(definition) {
     }
     if (namespace !== undefined && namespace !== USER_NAMESPACE) fail('namespace must be user')
     if (starter !== undefined && typeof starter !== 'boolean') fail('starter must be boolean')
+    // Lifecycle hook fields must be functions when present (upstream
+    // noisemaker validates the same fields in registerPortableEffect
+    // before any alias is reserved, so a rejected name stays free).
+    for (const field of ['onInit', 'onUpdate', 'onDestroy', 'asyncInit']) {
+        if (definition[field] !== undefined && typeof definition[field] !== 'function') fail(`${field} must be a function`)
+    }
     if (!Array.isArray(passes) || passes.length === 0) fail('passes must be a nonempty array')
     if (!isRecord(shaders)) fail('loaded shaders are required')
     for (const pass of passes) {
@@ -515,13 +521,22 @@ class UserEffectsManager {
             uniformLayouts: definition.uniformLayouts,
             defaultProgram: definition.defaultProgram,
             // The textures this effect hands on to the next effect in its
-            // chain: the configuration form carries the same fields the
-            // class form does (the engine's Effect constructor reads them
-            // to bind the chain's consumer).
+            // chain are texture names: the configuration form carries the
+            // same fields the class form does (the engine's Effect
+            // constructor reads them to bind the chain's consumer).
             outputTex: definition.outputTex,
             outputXyz: definition.outputXyz,
             outputVel: definition.outputVel,
             outputRgba: definition.outputRgba,
+            // Lifecycle hooks: the Effect constructor stores them as
+            // _configOn* and its base methods dispatch with the instance
+            // as receiver, the same preserved-hook contract
+            // registerPortableEffect gives the portable path. Only
+            // function hooks survive validatePortableDefinition.
+            onInit: definition.onInit,
+            onUpdate: definition.onUpdate,
+            onDestroy: definition.onDestroy,
+            asyncInit: definition.asyncInit,
         })
         instance.shaders = shaders
         // The engine's Effect constructor doesn't copy defaultProgram onto the
@@ -763,6 +778,16 @@ class UserEffectsManager {
             ...(payload.outputXyz !== undefined ? { outputXyz: payload.outputXyz } : {}),
             ...(payload.outputVel !== undefined ? { outputVel: payload.outputVel } : {}),
             ...(payload.outputRgba !== undefined ? { outputRgba: payload.outputRgba } : {}),
+            // Preserve lifecycle hook fields the same way: a chain
+            // effect's payload carries them and _buildInstance forwards
+            // them to the runtime. Keep a present-but-malformed value so
+            // the Portable contract validator rejects it instead of the
+            // install silently repairing it (upstream registration
+            // refuses a non-function hook).
+            ...(payload.onInit !== undefined ? { onInit: payload.onInit } : {}),
+            ...(payload.onUpdate !== undefined ? { onUpdate: payload.onUpdate } : {}),
+            ...(payload.onDestroy !== undefined ? { onDestroy: payload.onDestroy } : {}),
+            ...(payload.asyncInit !== undefined ? { asyncInit: payload.asyncInit } : {}),
         }
 
         const defJson = JSON.stringify(definition, null, 2)

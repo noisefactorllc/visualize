@@ -464,6 +464,79 @@ test('validatePortableDefinition enforces the upstream Portable contract', () =>
     assert.equal(validatePortableDefinition(handedOn), 'portableContract')
 })
 
+test('validatePortableDefinition rejects non-function lifecycle hooks and accepts function hooks', () => {
+    const raw = () => {
+        const record = portableRecord('portableHooks')
+        return { ...JSON.parse(record.files['definition.json']), shaders: { main: { glsl: PORTABLE_GLSL } } }
+    }
+    const invalidValues = ['not-a-function', null, false, true, 0, 1, '', [], {}]
+    for (const hook of ['onInit', 'onUpdate', 'onDestroy', 'asyncInit']) {
+        for (const value of invalidValues) {
+            assert.throws(
+                () => validatePortableDefinition({ ...raw(), [hook]: value }),
+                new RegExp(`Portable effect: ${hook} must be a function`),
+                `${hook}=${JSON.stringify(value)}`,
+            )
+        }
+        assert.equal(validatePortableDefinition({ ...raw(), [hook]: () => {} }), 'portableHooks')
+    }
+})
+
+test('the fallback registration preserves lifecycle hook receivers, arguments and results', async () => {
+    const calls = []
+    class Effect {
+        constructor(init) { Object.assign(this, init) }
+        onInit() { this._configOnInit?.call(this) }
+        onUpdate(context) { return this._configOnUpdate ? this._configOnUpdate.call(this, context) : {} }
+        onDestroy() { this._configOnDestroy?.call(this) }
+        async asyncInit(context) { return this._configAsyncInit ? this._configAsyncInit.call(this, context) : undefined }
+    }
+    setBundleDependencies({
+        Effect,
+        unregisterEffect: () => {},
+        getEffect: () => undefined,
+        registerEffect: () => {},
+    })
+    const mgr = new UserEffectsManager()
+    const updateContext = { time: 0.5 }, asyncContext = { width: 8, height: 8 }
+    const uniforms = { level: 0.75 }, asyncResult = { ready: true }
+    // _buildInstance receives the parsed definition object; a definition
+    // that carries function hooks (the share-payload shape) must keep
+    // them through the same construction the persisted JSON path uses.
+    const instance = mgr._buildInstance({
+        ...JSON.parse(portableRecord('fxHooks').files['definition.json']),
+        onInit() { calls.push(['init', this]) },
+        onUpdate(context) { calls.push(['update', this, context]); return uniforms },
+        onDestroy() { calls.push(['destroy', this]) },
+        async asyncInit(context) { calls.push(['async', this, context]); return asyncResult },
+    }, { main: { glsl: PORTABLE_GLSL } }, Effect)
+    assert.equal(instance.onInit(), undefined)
+    assert.equal(instance.onUpdate(updateContext), uniforms)
+    assert.equal(await instance.asyncInit(asyncContext), asyncResult)
+    assert.equal(instance.onDestroy(), undefined)
+    assert.deepEqual(calls, [['init', instance], ['update', instance, updateContext],
+        ['async', instance, asyncContext], ['destroy', instance]])
+})
+
+test('uploadFromPayload rejects a non-function lifecycle hook instead of dropping it', async () => {
+    const mgr = new UserEffectsManager()
+    mgr._get = async () => null
+    let removed = false
+    mgr._put = async () => {}
+    mgr._remove = async () => { removed = true }
+
+    await assert.rejects(
+        () => mgr.uploadFromPayload({
+            name: 'badHookFx',
+            passes: [{ name: 'main', program: 'main', outputs: { color: 'outputTex' } }],
+            onInit: 'not-a-function',
+            shaders: { main: { glsl: 'void main() {}' } },
+        }, {}),
+        /Portable effect: onInit must be a function/,
+    )
+    assert.equal(removed, true)
+})
+
 test('uploadFromPayload keeps the handed-on texture fields in the stored definition', async () => {
     const mgr = new UserEffectsManager()
     mgr._get = async () => null
