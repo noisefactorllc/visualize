@@ -521,9 +521,9 @@ class UserEffectsManager {
             uniformLayouts: definition.uniformLayouts,
             defaultProgram: definition.defaultProgram,
             // The textures this effect hands on to the next effect in its
-            // chain are texture names: the configuration form carries the
-            // same fields the class form does (the engine's Effect
-            // constructor reads them to bind the chain's consumer).
+            // chain: the configuration form carries the same fields the
+            // class form does (the engine's Effect constructor reads them
+            // to bind the chain's consumer).
             outputTex: definition.outputTex,
             outputXyz: definition.outputXyz,
             outputVel: definition.outputVel,
