@@ -12,7 +12,7 @@ The full contract adds a reference for every command and its arguments:
 https://visualize.noisedeck.app/llms-full.txt
 
 The DSL itself (syntax, effects, parameters, surfaces) is specified by the
-Noisemaker contract: https://noisemaker.app/llms-full.txt
+Noisemaker contract: https://noisemaker.graphics/llms-full.txt
 
 For the roles and control paths of the other Noise Factor products,
 including Timeline's project-folder CLI and Layers' separate document, start
@@ -407,7 +407,7 @@ any user effect exists. Diagnostics with severity
 ## Pointers
 
 - Full command reference: https://visualize.noisedeck.app/llms-full.txt
-- DSL and effect contract: https://noisemaker.app/llms-full.txt
+- DSL and effect contract: https://noisemaker.graphics/llms-full.txt
 - Agent tool for online sessions: https://noisedeck.app/agent/seance-agent.mjs
 - Source of truth in the page: `/js/agent/index.js` (registration),
   `/js/agent/commands.js` (handlers), `/js/agent/schemas.js` (argument

@@ -84,7 +84,7 @@ test('llms.txt describes the Seance route first and uses no em dash', async () =
     assert.ok(seance > 0, 'the Seance route is missing')
     assert.ok(seance < llms.indexOf('WebMCP'), 'the Seance route must come before the browser routes')
     assert.ok(llms.includes('curl -fsSLO https://noisedeck.app/agent/seance-agent.mjs'))
-    assert.ok(llms.includes('https://noisemaker.app/llms-full.txt'))
+    assert.ok(llms.includes('https://noisemaker.graphics/llms-full.txt'))
     for (const text of [llms, await readFile(LLMS_FULL_PATH, 'utf8')]) {
         assert.ok(!text.includes('\u2014'), 'llms text must not contain an em dash')
     }
