@@ -39,11 +39,12 @@ their audio, decks and output. It needs a shell with Node.js 22.4 or later.
 
 ```sh
 curl -fsSLO https://noisedeck.app/agent/seance-agent.mjs
-node seance-agent.mjs join <code-or-url>
+node seance-agent.mjs join "LINK_OR_CODE"
+node seance-agent.mjs status
 node seance-agent.mjs commands
 ```
 
-`join` prints the session. Its name is the app name, `visualize`. `commands`
+`join` prints the session. Use `result.name` (usually `visualize`). `commands`
 lists every Visualize command with its arguments. Commands marked
 `[not available remotely]` fail with `REMOTE_UNAVAILABLE` through a session
 (see "How it works" below).
@@ -53,17 +54,15 @@ lists every Visualize command with its arguments. Commands marked
 
 ```sh
 node seance-agent.mjs call getState
-node seance-agent.mjs call setCrossfader '{"position":0.5}'
-node seance-agent.mjs program                       # deck A program text
-node seance-agent.mjs program --doc deck:B          # deck B program text
-node seance-agent.mjs validate program.dsl          # check a program file
-node seance-agent.mjs set program.dsl               # run it on deck A
+node seance-agent.mjs call getProgram '{"deck":"B"}'
+node seance-agent.mjs program --doc deck:B --json   # deck B text and revision
+node seance-agent.mjs validate program.dsl          # continue only if result.envelope.result.valid is true
 node seance-agent.mjs set --args '{"deck":"B"}' program.dsl
 node seance-agent.mjs look                          # image of the output
 node seance-agent.mjs look --args '{"source":"B"}'  # image of deck B
-node seance-agent.mjs wait --doc deck:B --since <rev>
+node seance-agent.mjs wait --doc deck:B --since REV  # result.changed is false on timeout
 node seance-agent.mjs image-put photo.png           # result.ref is image:<sha256>
-node seance-agent.mjs leave
+node seance-agent.mjs leave                        # stop would leave every session
 ```
 
 `look` saves the image as a file; its path is
@@ -142,12 +141,16 @@ How it works, so you can explain it to the person:
 
 Agent tool errors (exit code 2, `error.code`):
 
-- `NO_SESSION`: no session is joined, or more than one and none was named.
+- `NO_SESSION`: run `status`. Join if needed. With several sessions, use the
+  exact name after the command, e.g. `call NAME getState`. For one specific
+  owner tab, use `commands NAME --tab TAB --json` with its `tabs[].tab` from
+  `status`, then pass the same `--tab TAB` to `call` and `look`, or to `validate` and `set`.
 - `UNKNOWN_SESSION`, `SESSION_LOCKED`, `REFUSED`: the session code is wrong or
   expired, the session is locked, or the session refused the join.
 - `NO_APP_TAB`: the tab that took the session online did not answer. Ask the
   person to keep it open, or to go online again and send the new code.
-- `TIMEOUT`: the tab did not answer in time. Check `status`, then try again.
+- `TIMEOUT`: the tab did not answer in time. Check `status` and read the
+  affected state with `call getState` before retrying. An edit may have landed.
 - `READONLY`: the session lets this agent only read the program text:
   `program`, `wait` and `status` work, and every app command, `commands` and
   `look` included, is refused. Ask the person to allow guests to edit.
@@ -166,7 +169,8 @@ Agent tool errors (exit code 2, `error.code`):
 - `INVALID_IMAGE`, `BAD_RESPONSE`: an image id is malformed, or the app sent
   an answer that the tool could not read.
 - `DAEMON_FAILED`, `INTERNAL_ERROR`: the tool's background process did not
-  start, or the tool failed. If it happens again, run `stop` and join again.
+  start, or the tool failed. Check `status` before restarting the tool.
+  `stop` disconnects every joined session.
 - A file that the tool cannot read gives the system's code, such as `ENOENT`.
 
 ### 2. WebMCP (browser tools)
