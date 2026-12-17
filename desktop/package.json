@@ -14,7 +14,7 @@
     "dist:linux": "node node_modules/electron-builder/cli.js --linux"
   },
   "devDependencies": {
-    "electron": "^42.11.16",
+    "electron": "^45.6.1",
     "electron-builder": "^26.8.1",
     "minimatch": "file:compat/minimatch-compat"
   },
