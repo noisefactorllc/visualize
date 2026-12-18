@@ -254,6 +254,56 @@ test('useNativeShm streams frames via subscriber without MediaStreamTrackProcess
     assert.equal(uploads[1].closes, 1)
 })
 
+test('useNativeShm delivers frames whose slots the sink skipped, in arrival order', bounded, async () => {
+    class MockVideoFrame {
+        constructor(buffer, options) {
+            this.buffer = buffer
+            this.options = options
+            this.width = options.codedWidth
+            this.height = options.codedHeight
+            this.timestamp = options.timestamp
+            this.closes = 0
+        }
+        close() { this.closes++ }
+    }
+    globalThis.VideoFrame = MockVideoFrame
+
+    const track = Object.assign(new EventTarget(), { kind: 'video', label: 'Sync Camera', readyState: 'live' })
+    let subscriber = null
+    const uploads = []
+    const errors = []
+
+    const owner = new SyncCameraFrameQueue(track, {
+        useNativeShm: true,
+        shmSubscriber: (cb) => {
+            subscriber = cb
+            return () => {}
+        },
+        isCurrent: () => true,
+        upload: (bitmap) => { uploads.push(bitmap); return { width: bitmap.width, height: bitmap.height } },
+        onError: (err) => errors.push(err)
+    })
+
+    // The Linux capture sink paces live writes on one absolute 60 FPS slot
+    // grid and skips a slot whose deadline the completed write already
+    // passed, so a delivered frame can sit one or more slots after its
+    // predecessor while the ring publication sequence still rises by one.
+    // A skipped slot must stay a timing hole, never a failed session and
+    // never a dropped or reordered frame.
+    subscriber({ sequence: 1, presentationTimeUs: 1000, width: 2, height: 2, buffer: new ArrayBuffer(8) })
+    subscriber({ sequence: 2, presentationTimeUs: 35000, width: 2, height: 2, buffer: new ArrayBuffer(8) })
+    subscriber({ sequence: 3, presentationTimeUs: 51667, width: 2, height: 2, buffer: new ArrayBuffer(8) })
+
+    owner.consume()
+    owner.consume()
+    owner.consume()
+
+    assert.equal(errors.length, 0, 'a skipped slot must not fail the camera session')
+    assert.deepEqual(uploads.map(frame => frame.timestamp), [1000, 35000, 51667])
+    assert.equal(owner.active, true)
+    await owner.stop()
+})
+
 test('useNativeShm rebases the timestamp watermark when a new ring restarts its capture clock', bounded, async () => {
     class MockVideoFrame {
         constructor(buffer, options) {
