@@ -230,6 +230,57 @@ test('discovery recovers from a transient control-connection loss and closes the
     assert.equal(connectCalls, 2)
 })
 
+test('a refresh recovers from a transient control-connection loss with a fresh client', async () => {
+    const store = fakeCredentialStore()
+    const clients = []
+    let connectCalls = 0
+    class Client {
+        constructor() {
+            this.inner = fakeClient({
+                async connect() {
+                    connectCalls++
+                    if (connectCalls === 1) throw new SyncLifecycleError('control connection closed')
+                    return { capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } }
+                }
+            })
+            clients.push(this)
+        }
+        close() { this.inner.close() }
+        connect() { return this.inner.connect() }
+        listAudioSources() { return this.inner.listAudioSources() }
+    }
+    const syncAudio = createSyncAudioInput({ Client, credentialStore: store, appName: 'Test' })
+    const devices = await syncAudio.refreshSyncAudioDevices()
+    assert.equal(connectCalls, 2, 'a transient refresh loss must be retried once')
+    assert.equal(devices.length, 1)
+    assert.equal(devices[0].id, 'sync-audio:audio_1')
+    assert.equal(devices[0].connected, true)
+    assert.ok(clients[0].inner.closedCount() >= 1, 'the stale discovery client must be closed')
+    assert.ok(clients[1].inner.closedCount() >= 1, 'the completed discovery client must be closed')
+})
+
+test('a refresh keeps the previous devices unavailable after persistent transient loss', async () => {
+    const store = fakeCredentialStore()
+    let connectCalls = 0
+    class Client {
+        constructor() {
+            this.inner = fakeClient({
+                async connect() {
+                    connectCalls++
+                    throw new SyncUnavailableError('Credential worker is busy')
+                }
+            })
+        }
+        close() { this.inner.close() }
+        connect() { return this.inner.connect() }
+        listAudioSources() { return this.inner.listAudioSources() }
+    }
+    const syncAudio = createSyncAudioInput({ Client, credentialStore: store, appName: 'Test' })
+    assert.equal((await syncAudio.refreshSyncAudioDevices()).length, 0)
+    assert.equal(connectCalls, 3, 'persistent transient refresh loss must use the bounded budget')
+    assert.equal(store.current().token, 'cred-1', 'transient loss must keep the credential')
+})
+
 test('discovery surfaces a persistent control-connection loss as a failure', async () => {
     const store = fakeCredentialStore()
     let connectCalls = 0

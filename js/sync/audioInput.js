@@ -164,15 +164,27 @@ export function createSyncAudioInput({
             return getSyncAudioDevices()
         }
         let client
-        try {
+        const discover = async () => {
+            client?.close()
             client = new Client({ token: credential.token })
-            const welcome = await client.connect()
-            if (!welcome.capabilities.providers.some(provider => provider.id === 'audio' && provider.direction === 'receive' && provider.available && provider.selected)) {
-                if (generation === discoveryGeneration) devices = devices.map(device => ({ ...device, connected: false }))
+            try {
+                const welcome = await client.connect()
+                if (!welcome.capabilities.providers.some(provider => provider.id === 'audio' && provider.direction === 'receive' && provider.available && provider.selected)) {
+                    return null
+                }
+                return await client.listAudioSources()
+            } catch (error) {
+                client?.close()
+                throw error
+            }
+        }
+        try {
+            const sources = await retryUnavailable(discover)
+            if (generation !== discoveryGeneration) return getSyncAudioDevices()
+            if (!sources) {
+                devices = devices.map(device => ({ ...device, connected: false }))
                 return getSyncAudioDevices()
             }
-            const sources = await client.listAudioSources()
-            if (generation !== discoveryGeneration) return getSyncAudioDevices()
             devices = sources.map(source => ({
                 id: SYNC_AUDIO_PREFIX + source.id,
                 name: `${source.name} · Sync`,
