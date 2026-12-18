@@ -518,3 +518,50 @@ test('a Sync source beyond the worklet channel bounds is rejected before any aud
         })
     }
 })
+
+test('a failed open marks the selected source lost and retires an in-flight discovery', async () => {
+    // A selected source that no longer opens (unplugged, busy, or permission
+    // denied) must leave the picker as the read-failure path does: the device
+    // reports lost, and a discovery that began before the failure cannot
+    // restore it from a listing captured while it was still offered.
+    let clients = 0
+    let releaseDiscovery = null
+    class Client {
+        constructor() {
+            this.index = clients++
+            this.closed = 0
+            this.close = () => { this.closed++ }
+        }
+        async connect() {
+            // The refresh below parks here until the failed open has retired it.
+            if (this.index === 1) await new Promise(resolve => { releaseDiscovery = resolve })
+            return { capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } }
+        }
+        async listAudioSources() {
+            return [{ id: 'audio_1', name: 'Device 1', channelCount: 2, sampleRate: 48000 }]
+        }
+        async openAudioSource() {
+            if (this.index === 2) throw new SyncLifecycleError('Audio source is not open on this connection')
+            return { sampleRate: 48000, channelCount: 2 }
+        }
+        readAudioSource() { return new Promise(() => {}) }
+    }
+    const syncAudio = createSyncAudioInput({
+        Client,
+        credentialStore: fakeCredentialStore(),
+        appName: 'Test'
+    })
+    await syncAudio.connectSyncAudio()
+    assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, true)
+    const refreshing = syncAudio.refreshSyncAudioDevices()
+    await assert.rejects(syncAudio.openSyncAudioSource('sync-audio:audio_1'), /not open on this connection/)
+    assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, false,
+        'a failed open must mark the selected source lost')
+    releaseDiscovery()
+    const listed = await refreshing
+    assert.equal(listed[0]?.connected, false,
+        'a discovery that started before the failed open must not restore the lost source')
+    assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, false)
+    const probed = await syncAudio.refreshSyncAudioDevices()
+    assert.equal(probed[0]?.connected, true, 'a fresh discovery offers the source again')
+})

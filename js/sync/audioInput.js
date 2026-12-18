@@ -292,6 +292,15 @@ export function createSyncAudioInput({
             stop()
             await context?.close().catch(() => {})
             handleCredentialFailure(error, credential)
+            // A selection that was not cancelled and did not open means the
+            // chosen source is gone, busy, or denied. Report it lost in the
+            // device list and retire any discovery that began while it was
+            // still offered, exactly as the mid-stream read failure does.
+            // Otherwise the picker keeps offering a source that cannot open.
+            if (!signal?.aborted) {
+                discoveryGeneration++
+                devices = devices.map(device => device.id === id ? { ...device, connected: false } : device)
+            }
             throw error
         }
     }
