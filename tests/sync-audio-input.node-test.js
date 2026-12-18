@@ -500,6 +500,78 @@ test('a mid-stream read failure marks the device lost, releases the capture, and
     })
 })
 
+test('a mid-stream format change keeps the source offered', async () => {
+    // The daemon still serves a source whose packets no longer match the
+    // opened format. The capture must stop, but the picker must keep the
+    // source reachable, exactly as a failed format at selection time does.
+    let clients = 0
+    class Client {
+        constructor() {
+            this.position = clients++
+            this.close = () => {}
+            this.connect = async () => ({ capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } })
+            this.listAudioSources = async () => [{ id: 'audio_1', name: 'Device 1', channelCount: 2, sampleRate: 48000 }]
+            this.openAudioSource = async () => ({ sampleRate: 48000, channelCount: 2 })
+            this.readAudioSource = async () => this.position === 1
+                ? { channelCount: 1, sampleRate: 48000, frameCount: 128, firstFrame: BigInt(0), droppedFrames: 0, planes: [] }
+                : new Promise(() => {})
+        }
+    }
+    const syncAudio = createSyncAudioInput({
+        Client,
+        credentialStore: fakeCredentialStore(),
+        appName: 'Test'
+    })
+    await withFakeAudioGlobals(fakeAudioEnvironment(), async () => {
+        await syncAudio.connectSyncAudio()
+        assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, true)
+        const failure = new Promise(resolve => {
+            void syncAudio.openSyncAudioSource('sync-audio:audio_1', resolve)
+        })
+        const error = await failure
+        assert.match(error.message, /format changed/)
+        assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, true,
+            'a format change must not report the source lost')
+    })
+})
+
+test('a mid-stream authentication failure clears the rejected credential and marks the device lost', async () => {
+    const cleared = []
+    const credential = { token: 'stale' }
+    const store = {
+        credential,
+        current: () => credential,
+        publish: value => value,
+        clear: item => cleared.push(item)
+    }
+    let clients = 0
+    class Client {
+        constructor() {
+            this.position = clients++
+            this.close = () => {}
+            this.connect = async () => ({ capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } })
+            this.listAudioSources = async () => [{ id: 'audio_1', name: 'Device 1', channelCount: 2, sampleRate: 48000 }]
+            this.openAudioSource = async () => ({ sampleRate: 48000, channelCount: 2 })
+            this.readAudioSource = async () => {
+                if (this.position === 1) throw new SyncAuthenticationError('token rejected mid-stream')
+                return new Promise(() => {})
+            }
+        }
+    }
+    const syncAudio = createSyncAudioInput({ Client, credentialStore: store, appName: 'Test' })
+    await withFakeAudioGlobals(fakeAudioEnvironment(), async () => {
+        await syncAudio.connectSyncAudio()
+        const failure = new Promise(resolve => {
+            void syncAudio.openSyncAudioSource('sync-audio:audio_1', resolve)
+        })
+        const error = await failure
+        assert.equal(error instanceof SyncAuthenticationError, true)
+        assert.deepEqual(cleared, [credential], 'the rejected credential must be cleared')
+        assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, false,
+            'a failed read must mark the device lost')
+    })
+})
+
 test('a Sync source beyond the worklet channel bounds is rejected before any audio graph is built', async () => {
     for (const channelCount of [33, 64]) {
         const environment = fakeAudioEnvironment()

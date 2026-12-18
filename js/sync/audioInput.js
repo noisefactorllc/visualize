@@ -271,14 +271,21 @@ export function createSyncAudioInput({
             signal?.throwIfAborted()
             let nextFrame = null
             let droppedFrames = null
+            // A packet that no longer matches the opened format is a property
+            // of this selection, not of the source: the daemon still serves
+            // it, so the picker must keep offering it. The lost report below
+            // runs only for a failed read, which means the capture is gone.
+            let formatChanged = false
             ;(async () => {
                 try {
                     while (active) {
                         if (context.state !== 'running') { await pause(25); continue }
                         const packet = await client.readAudioSource(sourceId)
                         if (!active) return
-                        if (packet.channelCount !== format.channelCount || packet.sampleRate !== context.sampleRate)
+                        if (packet.channelCount !== format.channelCount || packet.sampleRate !== context.sampleRate) {
+                            formatChanged = true
                             throw new Error('Sync audio format changed; reconnect the input')
+                        }
                         if (packet.frameCount === 0) { await pause(3); continue }
                         if (syncAudioNeedsReset(nextFrame, droppedFrames, packet))
                             node.port.postMessage({ reset: true })
@@ -289,8 +296,11 @@ export function createSyncAudioInput({
                 } catch (error) {
                     if (!active) return
                     stop()
-                    discoveryGeneration++
-                    devices = devices.map(device => device.id === id ? { ...device, connected: false } : device)
+                    handleCredentialFailure(error, credential)
+                    if (!formatChanged) {
+                        discoveryGeneration++
+                        devices = devices.map(device => device.id === id ? { ...device, connected: false } : device)
+                    }
                     onError(error)
                 }
             })()
