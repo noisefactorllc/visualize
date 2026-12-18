@@ -267,6 +267,7 @@ test('a refresh keeps the previous devices unavailable after persistent transien
             this.inner = fakeClient({
                 async connect() {
                     connectCalls++
+                    if (connectCalls === 1) return { capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } }
                     throw new SyncUnavailableError('Credential worker is busy')
                 }
             })
@@ -276,8 +277,15 @@ test('a refresh keeps the previous devices unavailable after persistent transien
         listAudioSources() { return this.inner.listAudioSources() }
     }
     const syncAudio = createSyncAudioInput({ Client, credentialStore: store, appName: 'Test' })
-    assert.equal((await syncAudio.refreshSyncAudioDevices()).length, 0)
-    assert.equal(connectCalls, 3, 'persistent transient refresh loss must use the bounded budget')
+    const seeded = await syncAudio.refreshSyncAudioDevices()
+    assert.equal(seeded.length, 1)
+    assert.equal(seeded[0].connected, true, 'the seed discovery must offer a connected device')
+    assert.equal(connectCalls, 1)
+    const devices = await syncAudio.refreshSyncAudioDevices()
+    assert.equal(devices.length, 1)
+    assert.equal(devices[0].id, 'sync-audio:audio_1')
+    assert.equal(devices[0].connected, false, 'persistent transient refresh loss must mark the existing device unavailable')
+    assert.equal(connectCalls, 4, 'persistent transient refresh loss must use the bounded budget')
     assert.equal(store.current().token, 'cred-1', 'transient loss must keep the credential')
 })
 
