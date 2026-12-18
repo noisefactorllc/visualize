@@ -284,15 +284,16 @@ test('useNativeShm delivers frames whose slots the sink skipped, in arrival orde
         onError: (err) => errors.push(err)
     })
 
-    // The Linux capture sink paces live writes on one absolute 60 FPS slot
+    // The Linux capture sink paces live writes on an absolute 60 FPS slot
     // grid and skips a slot whose deadline the completed write already
-    // passed, so a delivered frame can sit one or more slots after its
-    // predecessor while the ring publication sequence still rises by one.
-    // A skipped slot must stay a timing hole, never a failed session and
-    // never a dropped or reordered frame.
-    subscriber({ sequence: 1, presentationTimeUs: 1000, width: 2, height: 2, buffer: new ArrayBuffer(8) })
-    subscriber({ sequence: 2, presentationTimeUs: 35000, width: 2, height: 2, buffer: new ArrayBuffer(8) })
-    subscriber({ sequence: 3, presentationTimeUs: 51667, width: 2, height: 2, buffer: new ArrayBuffer(8) })
+    // passed, so a delivered frame can trail its predecessor while the ring
+    // publication sequence still rises. A skipped slot must stay a timing
+    // hole, never a failed session and never a dropped, reordered or
+    // aliased frame.
+    const buffers = [new ArrayBuffer(8), new ArrayBuffer(8), new ArrayBuffer(8)]
+    subscriber({ sequence: 1, presentationTimeUs: 1000, width: 2, height: 2, buffer: buffers[0] })
+    subscriber({ sequence: 2, presentationTimeUs: 35000, width: 2, height: 2, buffer: buffers[1] })
+    subscriber({ sequence: 3, presentationTimeUs: 51667, width: 2, height: 2, buffer: buffers[2] })
 
     owner.consume()
     owner.consume()
@@ -300,8 +301,14 @@ test('useNativeShm delivers frames whose slots the sink skipped, in arrival orde
 
     assert.equal(errors.length, 0, 'a skipped slot must not fail the camera session')
     assert.deepEqual(uploads.map(frame => frame.timestamp), [1000, 35000, 51667])
+    assert.deepEqual(uploads.map(frame => frame.buffer), buffers,
+        'each frame carries the bytes delivered for its own slot')
     assert.equal(owner.active, true)
+
     await owner.stop()
+    assert.equal(owner.active, false)
+    assert.deepEqual(uploads.map(frame => frame.closes), [1, 1, 1],
+        'the queue closes every delivered frame exactly once')
 })
 
 test('useNativeShm rebases the timestamp watermark when a new ring restarts its capture clock', bounded, async () => {
