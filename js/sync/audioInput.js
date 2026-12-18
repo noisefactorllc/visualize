@@ -205,6 +205,11 @@ export function createSyncAudioInput({
         let active = true
         let timer
         let wake
+        // Only a source-open failure means the chosen source is unusable. A
+        // later failure in this selection (an unsupported format, or a graph
+        // that cannot start) leaves the source itself reachable, so it must
+        // not report the device lost.
+        let openFailed = false
         const pause = milliseconds => new Promise(resolve => {
             wake = resolve
             timer = setTimeout(resolve, milliseconds)
@@ -239,7 +244,10 @@ export function createSyncAudioInput({
                     client?.close()
                     throw error
                 }
-            }, { signal })
+            }, { signal }).catch(error => {
+                openFailed = true
+                throw error
+            })
             signal?.throwIfAborted()
             if (!Number.isInteger(format.channelCount) ||
                 format.channelCount < 1 || format.channelCount > MAX_SYNC_AUDIO_CHANNELS)
@@ -292,12 +300,12 @@ export function createSyncAudioInput({
             stop()
             await context?.close().catch(() => {})
             handleCredentialFailure(error, credential)
-            // A selection that was not cancelled and did not open means the
-            // chosen source is gone, busy, or denied. Report it lost in the
-            // device list and retire any discovery that began while it was
-            // still offered, exactly as the mid-stream read failure does.
+            // A selection that was not cancelled and whose open failed means
+            // the chosen source is gone, busy, or denied. Report it lost in
+            // the device list and retire any discovery that began while it
+            // was still offered, exactly as the mid-stream read failure does.
             // Otherwise the picker keeps offering a source that cannot open.
-            if (!signal?.aborted) {
+            if (!signal?.aborted && openFailed) {
                 discoveryGeneration++
                 devices = devices.map(device => device.id === id ? { ...device, connected: false } : device)
             }

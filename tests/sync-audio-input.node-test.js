@@ -565,3 +565,29 @@ test('a failed open marks the selected source lost and retires an in-flight disc
     const probed = await syncAudio.refreshSyncAudioDevices()
     assert.equal(probed[0]?.connected, true, 'a fresh discovery offers the source again')
 })
+
+test('a failure after the source opened leaves the device offered', async () => {
+    // A format or graph failure after a successful open is a property of this
+    // selection, not of the source: the daemon still serves it, so the picker
+    // must keep offering it.
+    let clients = 0
+    class Client {
+        constructor() { this.index = clients++ }
+        close() {}
+        async connect() { return { capabilities: { providers: RECEIVE_AUDIO_PROVIDERS } } }
+        async listAudioSources() {
+            return [{ id: 'audio_1', name: 'Device 1', channelCount: 33, sampleRate: 48000 }]
+        }
+        async openAudioSource() { return { sampleRate: 48000, channelCount: 33 } }
+    }
+    const syncAudio = createSyncAudioInput({
+        Client,
+        credentialStore: fakeCredentialStore(),
+        appName: 'Test'
+    })
+    await syncAudio.connectSyncAudio()
+    assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, true)
+    await assert.rejects(syncAudio.openSyncAudioSource('sync-audio:audio_1'), /channel count 33 is unsupported/)
+    assert.equal(syncAudio.getSyncAudioDevices()[0]?.connected, true,
+        'an unsupported format must not report the source lost')
+})

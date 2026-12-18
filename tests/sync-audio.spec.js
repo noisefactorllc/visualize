@@ -242,6 +242,26 @@ test('a failed Sync input can be selected again in the settings', async ({ page 
     }
 })
 
+test('a native open failure marks the source lost and an in-flight discovery cannot restore it', async ({ page }) => {
+    await setup(page, false)
+    const busy = devices => devices.find(device => device.id === 'sync-audio:audio_busy')
+    const state = () => page.evaluate(() => window.syncAudio.getSyncAudioDevices().map(device => ({ id: device.id, connected: device.connected })))
+    expect(busy(await state())?.connected, 'the busy fixture must start offered').toBe(true)
+    // The refresh below starts while the source is still offered; the open of
+    // the busy fixture then fails through the native daemon.
+    const failure = await page.evaluate(async () => {
+        const refreshing = window.syncAudio.refreshSyncAudioDevices()
+        const error = await window.syncAudio.openSyncAudioSource('sync-audio:audio_busy').then(() => null, error => error.message)
+        const listed = await refreshing
+        return { error, listed: listed.map(device => ({ id: device.id, connected: device.connected })) }
+    })
+    expect(failure.error).toBeTruthy()
+    expect(failure.listed.some(device => device.id === 'sync-audio:audio_busy'), 'the in-flight discovery must list the source').toBe(true)
+    expect(busy(await state())?.connected, 'a discovery in flight during the failed open must not leave the source offered').toBe(false)
+    const probed = await page.evaluate(async () => (await window.syncAudio.refreshSyncAudioDevices()).map(device => ({ id: device.id, connected: device.connected })))
+    expect(busy(probed)?.connected, 'a fresh probe offers the source again').toBe(true)
+})
+
 test('an older cancelled audio selection cannot clear the newer selection', async ({ page }) => {
     await setup(page, true)
     await page.evaluate(async () => {
