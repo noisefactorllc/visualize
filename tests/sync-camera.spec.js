@@ -74,3 +74,29 @@ test('two Sync camera decks upload owned pixels and stopping A leaves B live', a
     await page.evaluate(() => window.cameraTest.devices[1].stop())
     expect(await page.evaluate(() => window.cameraTest.stops)).toBe(1)
 })
+
+test('a plain webcam track that ends reaches the camera-failure surface', async ({ page }) => {
+    test.setTimeout(120_000 * SCALE)
+    await page.goto('/')
+    await page.waitForFunction(() => window.__visualize?.mixer?.ready)
+    await page.locator('.program-card[data-title="Camera Input"]').getByRole('button', { name: 'A', exact: true }).click()
+    const camera = page.locator('#deck-a-media-camera')
+    await expect.poll(() => camera.evaluate(select => (select.getOptions?.() || []).filter(option => option.value).length),
+        { timeout: 30_000 * SCALE }).toBeGreaterThan(0)
+    await camera.evaluate(select => {
+        select.value = select.getOptions().find(option => option.value).value
+        select.dispatchEvent(new Event('change'))
+    })
+    await expect.poll(() => page.evaluate(() => {
+        const video = [...document.body.querySelectorAll('video')].find(item => item.srcObject?.getVideoTracks?.().length)
+        return Boolean(video)
+    }), { timeout: 30_000 * SCALE }).toBe(true)
+    await page.evaluate(() => {
+        const video = [...document.body.querySelectorAll('video')].find(item => item.srcObject?.getVideoTracks?.().length)
+        video.srcObject.getVideoTracks()[0].dispatchEvent(new Event('ended'))
+    })
+    await expect.poll(() => page.evaluate(() => document.getElementById('deck-a-media-camera').value)).toBe('')
+    await expect.poll(() => page.evaluate(() => document.getElementById('deck-a-media-label').textContent)).toBe('')
+    await expect.poll(() => page.evaluate(() => document.getElementById('toast').textContent)).toContain('Select the camera again')
+    expect(await page.evaluate(() => [...document.body.querySelectorAll('video')].every(item => !item.srcObject))).toBe(true)
+})

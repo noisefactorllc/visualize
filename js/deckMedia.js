@@ -43,6 +43,8 @@ export class DeckMedia {
         this._stream = null         // MediaStream
         this._objectUrl = null      // active blob: URL for a file source
         this._mediaStepIndex = null // discovered from compiled pipeline
+        this._endedTrack = null     // track watched for a device loss
+        this._endedListener = null  // its ended handler
     }
 
     get active() { return this._source }
@@ -105,6 +107,19 @@ export class DeckMedia {
         const track = stream.getVideoTracks()[0]
         this._stream = stream
         this._label = track?.label || 'camera'
+        // A camera that disappears ends its track. Send that loss to the
+        // same failure surface the Sync camera path uses, so the deck stops
+        // presenting the last frame as a live camera.
+        if (track) {
+            this._endedTrack = track
+            this._endedListener = () => {
+                if (generation !== this._generation || this._source !== 'camera') return
+                const error = new Error('camera track ended')
+                void this.stop()
+                this._onError(error)
+            }
+            track.addEventListener('ended', this._endedListener)
+        }
         // After getUserMedia, the track settles to a real deviceId
         // even when called with no constraint — use that so the UI
         // can re-select the active device after the next refresh.
@@ -211,6 +226,12 @@ export class DeckMedia {
     }
 
     _stopStream() {
+        const track = this._endedTrack
+        if (track && this._endedListener) {
+            try { track.removeEventListener('ended', this._endedListener) } catch { /* ignore */ }
+        }
+        this._endedTrack = null
+        this._endedListener = null
         if (this._stream) {
             for (const t of this._stream.getTracks()) {
                 try { t.stop() } catch { /* ignore */ }
