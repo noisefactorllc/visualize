@@ -100,3 +100,55 @@ test('a plain webcam track that ends reaches the camera-failure surface', async 
     await expect.poll(() => page.evaluate(() => document.getElementById('toast').textContent)).toContain('Select the camera again')
     expect(await page.evaluate(() => [...document.body.querySelectorAll('video')].every(item => !item.srcObject))).toBe(true)
 })
+
+test('a camera track that ends during the open reaches the camera-failure surface', async ({ page }) => {
+    test.setTimeout(120_000 * SCALE)
+    await page.goto('/')
+    await page.waitForFunction(() => window.__visualize?.mixer?.ready)
+    await page.locator('.program-card[data-title="Camera Input"]').getByRole('button', { name: 'A', exact: true }).click()
+    const camera = page.locator('#deck-a-media-camera')
+    await expect.poll(() => camera.evaluate(select => (select.getOptions?.() || []).filter(option => option.value).length),
+        { timeout: 30_000 * SCALE }).toBeGreaterThan(0)
+
+    // Slow the video open and keep the stream the open receives, so the track
+    // can end while the open still waits on play. The deck carries the stream
+    // in its video element before it marks the source, so this ends the track
+    // between getUserMedia and the end of the open.
+    await page.evaluate(() => {
+        const proto = HTMLMediaElement.prototype
+        const original = proto.play
+        proto.play = function () {
+            return new Promise(resolve => setTimeout(() => resolve(original.call(this)), 400))
+        }
+        const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            const stream = await gum(constraints)
+            window.__probeCameraStream = stream
+            return stream
+        }
+    })
+
+    await page.evaluate(() => {
+        window.__cameraRaceEnded = new Promise(resolve => {
+            const timer = setInterval(() => {
+                const track = window.__probeCameraStream?.getVideoTracks?.()[0]
+                if (!track) return
+                clearInterval(timer)
+                track.dispatchEvent(new Event('ended'))
+                resolve()
+            }, 10)
+        })
+        const select = document.getElementById('deck-a-media-camera')
+        select.value = select.getOptions().find(option => option.value).value
+        select.dispatchEvent(new Event('change'))
+    })
+    await page.evaluate(() => window.__cameraRaceEnded)
+
+    await expect.poll(() => page.evaluate(() => document.getElementById('deck-a-media-camera').value),
+        { timeout: 15_000 * SCALE }).toBe('')
+    await expect.poll(() => page.evaluate(() => document.getElementById('deck-a-media-label').textContent),
+        { timeout: 15_000 * SCALE }).toBe('')
+    await expect.poll(() => page.evaluate(() => document.getElementById('toast').textContent),
+        { timeout: 15_000 * SCALE }).toContain('Select the camera again')
+    expect(await page.evaluate(() => [...document.body.querySelectorAll('video')].every(item => !item.srcObject))).toBe(true)
+})

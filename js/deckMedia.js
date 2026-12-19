@@ -113,7 +113,12 @@ export class DeckMedia {
         if (track) {
             this._endedTrack = track
             this._endedListener = () => {
-                if (generation !== this._generation || this._source !== 'camera') return
+                // The track can end while the open is still settling: the
+                // video element carries the stream before the open marks the
+                // source. Accept that loss too, so a camera that dies during
+                // the open never becomes an active source. stop() advances
+                // the generation, which aborts the rest of the open.
+                if (generation !== this._generation || this._stream !== stream) return
                 const error = new Error('camera track ended')
                 void this.stop()
                 this._onError(error)
