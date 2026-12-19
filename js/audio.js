@@ -276,12 +276,12 @@ export class SharedAudio {
             // superseding open or stop may suppress it.
             const stillCurrent = generation === this._captureGeneration
             await context?.close().catch(() => {})
-            // A track that ended during the open reports as the same loss the
-            // live capture reports, so one surface covers both.
+            // A newer open can start during the close. That open owns the
+            // status surface then, so this attempt must not report over it.
             const message = error?.message === 'audio track ended'
                 ? `audio input lost: ${error.message}`
                 : `audio input failed: ${error.message || error.name}`
-            if (stillCurrent) this._notify(message, error)
+            if (stillCurrent && generation === this._captureGeneration) this._notify(message, error)
             return false
         }
     }
