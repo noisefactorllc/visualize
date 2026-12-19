@@ -380,3 +380,45 @@ test('audio + MIDI: end-to-end verification', async ({ browser }) => {
 
     await context.close()
 })
+
+test('a lost audio input updates the audio status', async ({ browser }) => {
+    const { context, page } = await bootWithFakeMidi(browser)
+
+    // Enable a plain input through the real settings picker.
+    await page.click('#settings-toggle')
+    await page.waitForFunction(() => {
+        const sel = document.getElementById('audio-device')
+        return sel?.getOptions && sel.getOptions().length >= 2
+    }, null, { timeout: 15_000 * SCALE })
+    await page.evaluate(() => {
+        const sel = document.getElementById('audio-device')
+        const opts = sel.getOptions()
+        const target = opts.find(o => o.value === 'default') || opts[1]
+        sel.value = target.value
+        sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await page.waitForFunction(() => window.__visualize?.audio?.enabled === true,
+        null, { timeout: 20_000 * SCALE })
+    const label = await page.evaluate(() => window.__visualize.audio.currentDeviceLabel)
+    expect(label).not.toBe('')
+
+    // A removed device ends its capture track. Dispatch the same event the
+    // browser fires so the test does not depend on hardware removal.
+    await page.evaluate(() => {
+        const track = window.__visualize.audio._stream.getAudioTracks()[0]
+        track.dispatchEvent(new Event('ended'))
+    })
+
+    // The layer must stop presenting a dead input as active: disabled,
+    // pill back to "audio off", picker reset, and the loss reported.
+    await expect.poll(() => page.evaluate(() => window.__visualize.audio.enabled),
+        { timeout: 15_000 * SCALE }).toBe(false)
+    await expect.poll(() => page.textContent('#audio-status .status-text'),
+        { timeout: 15_000 * SCALE }).toBe('audio off')
+    await expect.poll(() => page.evaluate(() => document.getElementById('audio-device').value),
+        { timeout: 15_000 * SCALE }).toBe('')
+    await expect.poll(() => page.textContent('#toast'),
+        { timeout: 15_000 * SCALE }).toContain('audio input lost')
+
+    await context.close()
+})

@@ -111,6 +111,8 @@ export class SharedAudio {
         this._audioContext = null
         this._analyser = null
         this._source = null
+        this._endedTrack = null      // capture track watched for a device loss
+        this._endedListener = null   // its ended handler
         this._fftData = null
         this._timeDomainData = null
         this._rafId = null
@@ -232,6 +234,25 @@ export class SharedAudio {
             this._timeDomainData = new Uint8Array(analyser.fftSize)
             this.refreshDeckStates()
             this._enabled = true
+            // A plain input that goes away ends its capture track. Send that
+            // loss to the same recovery the Sync audio path uses: stop the
+            // capture, then clear the picker and report the loss. Without it
+            // the layer keeps presenting a dead input as active and every
+            // reactive program silently follows silence.
+            const plainTrack = capture ? null : this._stream?.getAudioTracks?.()[0]
+            if (plainTrack) {
+                this._endedTrack = plainTrack
+                this._endedListener = () => {
+                    if (generation !== this._captureGeneration || !this._enabled) return
+                    const error = new Error('audio track ended')
+                    const stopping = this.disable()
+                    const stoppedGeneration = this._captureGeneration
+                    void stopping.then(() => {
+                        if (stoppedGeneration === this._captureGeneration) this._notify(`audio input lost: ${error.message}`, error)
+                    })
+                }
+                plainTrack.addEventListener('ended', this._endedListener)
+            }
             this._loop()
             this._notify(`audio: ${this._deviceLabel}`)
             return true
@@ -248,6 +269,11 @@ export class SharedAudio {
 
     async disable() {
         this._captureGeneration++
+        if (this._endedTrack && this._endedListener) {
+            try { this._endedTrack.removeEventListener('ended', this._endedListener) } catch { /* ignore */ }
+        }
+        this._endedTrack = null
+        this._endedListener = null
         this._pendingAbort?.abort()
         this._pendingAbort = null
         this._enabled = false
