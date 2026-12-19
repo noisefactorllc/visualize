@@ -472,10 +472,29 @@ function selectChangedPathTests() {
     if (!matched && camelStems.length) {
       try {
         const content = fs.readFileSync(path.join(testsDir, file), 'utf8');
-        // Content matching uses the module identifier (camelCase) only: a
-        // kebab stem also appears in DOM ids and CSS of unchanged UI files,
-        // which would pull in tests that do not exercise this module.
-        matched = camelStems.some(stem => content.includes(stem));
+        // Content matching looks for two real references, never a bare word:
+        // the module file itself (`deckMedia.js`, which covers static and
+        // dynamic imports) or the module identifier in code. Identifier
+        // matching strips string literals first, because a selector, a toast
+        // text or a setting value that merely names the module (an `audio:mid`
+        // value in an unrelated spec, for example) does not exercise it and
+        // would pull an unrelated test into the gate.
+        // A kebab stem is not matched: it also appears in DOM ids and CSS of
+        // unchanged UI files.
+        // Strings are removed before the comment pass, so a URL in a string
+        // cannot be mistaken for a line comment; comments are removed
+        // afterwards, because a comment that names the module still does not
+        // exercise it.
+        const codeOnly = content
+          .replace(/'[^'\\]*'|"[^"\\]*"|`[^`\\]*`/g, '""')
+          .replace(/\/\*[\s\S]*?\*\//g, ' ')
+          .split('\n').map(line => line.replace(/\/\/.*$/, ' ')).join('\n');
+        matched = camelStems.some(stem => {
+          const escaped = stem.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
+          const fileRef = new RegExp(`(?:^|[^A-Za-z0-9_$])${escaped}\\.js(?:[^A-Za-z0-9_$]|$)`);
+          const ident = new RegExp(`(?:^|[^A-Za-z0-9_$])${escaped}(?:[^A-Za-z0-9_$]|$)`);
+          return fileRef.test(content) || ident.test(codeOnly);
+        });
       } catch { /* unreadable test files stay unselected */ }
     }
     if (matched) {

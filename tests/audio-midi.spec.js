@@ -479,3 +479,69 @@ test('an audio input that ends during the open never reports active', async ({ b
 
     await context.close()
 })
+
+test('a superseded open keeps the newer open loss detection', async ({ browser }) => {
+    const { context, page } = await bootWithFakeMidi(browser)
+
+    await page.click('#settings-toggle')
+    await page.waitForFunction(() => {
+        const sel = document.getElementById('audio-device')
+        return sel?.getOptions && sel.getOptions().length >= 2
+    }, null, { timeout: 15_000 * SCALE })
+
+    // Slow only the first context resume, and keep every stream the opens
+    // receive, so open A waits while open B starts and goes live.
+    await page.evaluate(() => {
+        const proto = window.AudioContext.prototype
+        const original = proto.resume
+        let calls = 0
+        proto.resume = function () {
+            calls += 1
+            if (calls === 1) {
+                return new Promise(resolve => setTimeout(() => resolve(original.call(this)), 3000))
+            }
+            return original.call(this)
+        }
+        const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+        window.__opens = []
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            const stream = await gum(constraints)
+            window.__opens.push(stream)
+            return stream
+        }
+    })
+
+    const pick = () => page.evaluate(() => {
+        const sel = document.getElementById('audio-device')
+        const opts = sel.getOptions()
+        const target = opts.find(o => o.value === 'default') || opts[1]
+        sel.value = target.value
+        sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+
+    // Open A waits on the slowed resume.
+    await pick()
+    await page.waitForFunction(() => window.__opens.length >= 1, null, { timeout: 20_000 * SCALE })
+    // Open B supersedes A and goes live.
+    await pick()
+    await page.waitForFunction(() => window.__opens.length >= 2, null, { timeout: 20_000 * SCALE })
+    await page.waitForFunction(() => window.__visualize?.audio?.enabled === true,
+        null, { timeout: 30_000 * SCALE })
+    // Let A's slowed resume settle, so its superseded catch has run before
+    // open B loses its track.
+    await page.waitForTimeout(4_000 * SCALE)
+
+    // B must keep its own loss detection, so ending B's track still reaches
+    // the recovery even after A's superseded catch ran.
+    await page.evaluate(() => {
+        const streams = window.__opens
+        streams[streams.length - 1].getAudioTracks()[0].dispatchEvent(new Event('ended'))
+    })
+    await expect.poll(() => page.textContent('#toast'),
+        { timeout: 15_000 * SCALE }).toContain('audio input lost: audio track ended')
+    await expect.poll(() => page.textContent('#audio-status .status-text'),
+        { timeout: 15_000 * SCALE }).toBe('audio off')
+    expect(await page.evaluate(() => window.__visualize.audio.enabled)).toBe(false)
+
+    await context.close()
+})

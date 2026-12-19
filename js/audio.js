@@ -185,6 +185,7 @@ export class SharedAudio {
         const abort = new AbortController()
         this._pendingAbort = abort
         let capture, stream, context, source, channels, failure
+        let plainTrack, plainTrackEnded
         let lost = false
         try {
             if (nativeSyncAudio.isSyncAudioSource(deviceId)) {
@@ -212,9 +213,9 @@ export class SharedAudio {
                     ...(deviceId ? { deviceId: { exact: deviceId } } : {})
                 } })
                 abort.signal.throwIfAborted()
-                const track = stream.getAudioTracks()[0]
-                this._deviceId = track?.getSettings?.().deviceId || deviceId || ''
-                this._deviceLabel = track?.label || 'default'
+                plainTrack = stream.getAudioTracks()[0]
+                this._deviceId = plainTrack?.getSettings?.().deviceId || deviceId || ''
+                this._deviceLabel = plainTrack?.label || 'default'
                 // A plain input that goes away ends its capture track. Watch
                 // from the moment the track exists, because the open still
                 // awaits context.resume() and the track can end during that
@@ -222,9 +223,8 @@ export class SharedAudio {
                 // Sync audio path uses: stop the capture, then clear the
                 // picker and report the loss. An end before the capture goes
                 // live fails the open, so it can never report as active.
-                if (track) {
-                    this._endedTrack = track
-                    this._endedListener = () => {
+                if (plainTrack) {
+                    plainTrackEnded = () => {
                         if (generation !== this._captureGeneration) return
                         lost = true
                         if (!this._enabled) return
@@ -235,7 +235,9 @@ export class SharedAudio {
                             if (stoppedGeneration === this._captureGeneration) this._notify(`audio input lost: ${error.message}`, error)
                         })
                     }
-                    track.addEventListener('ended', this._endedListener)
+                    plainTrack.addEventListener('ended', plainTrackEnded)
+                    this._endedTrack = plainTrack
+                    this._endedListener = plainTrackEnded
                 }
                 context = new AudioContext()
                 source = context.createMediaStreamSource(stream)
@@ -262,7 +264,9 @@ export class SharedAudio {
             this._notify(`audio: ${this._deviceLabel}`)
             return true
         } catch (error) {
-            this._detachEndedTrack()
+            // A superseded open must not detach the listener that a newer open
+            // already installed for its own track.
+            this._detachEndedTrack(plainTrack, plainTrackEnded)
             channels?.stop()
             capture?.bridge.stop()
             stream?.getTracks().forEach(track => track.stop())
@@ -282,17 +286,17 @@ export class SharedAudio {
         }
     }
 
-    _detachEndedTrack() {
-        if (this._endedTrack && this._endedListener) {
-            try { this._endedTrack.removeEventListener('ended', this._endedListener) } catch { /* ignore */ }
-        }
+    _detachEndedTrack(track, listener) {
+        if (!track || !listener) return
+        try { track.removeEventListener('ended', listener) } catch { /* ignore */ }
+        if (this._endedTrack !== track) return
         this._endedTrack = null
         this._endedListener = null
     }
 
     async disable() {
         this._captureGeneration++
-        this._detachEndedTrack()
+        this._detachEndedTrack(this._endedTrack, this._endedListener)
         this._pendingAbort?.abort()
         this._pendingAbort = null
         this._enabled = false
