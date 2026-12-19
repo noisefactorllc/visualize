@@ -422,3 +422,60 @@ test('a lost audio input updates the audio status', async ({ browser }) => {
 
     await context.close()
 })
+
+test('an audio input that ends during the open never reports active', async ({ browser }) => {
+    const { context, page } = await bootWithFakeMidi(browser)
+
+    await page.click('#settings-toggle')
+    await page.waitForFunction(() => {
+        const sel = document.getElementById('audio-device')
+        return sel?.getOptions && sel.getOptions().length >= 2
+    }, null, { timeout: 15_000 * SCALE })
+
+    // Slow the context resume and keep the stream the open receives, so the
+    // capture track can end while the open still waits on resume.
+    await page.evaluate(() => {
+        const proto = window.AudioContext.prototype
+        const original = proto.resume
+        proto.resume = function () {
+            return new Promise(resolve => setTimeout(() => resolve(original.call(this)), 400))
+        }
+        const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            const stream = await gum(constraints)
+            window.__probeStream = stream
+            return stream
+        }
+    })
+
+    // Enable through the picker and end the track as soon as it exists.
+    await page.evaluate(() => {
+        window.__raceEnded = new Promise(resolve => {
+            const timer = setInterval(() => {
+                const track = window.__probeStream?.getAudioTracks?.()[0]
+                if (!track) return
+                clearInterval(timer)
+                track.dispatchEvent(new Event('ended'))
+                resolve()
+            }, 10)
+        })
+        const sel = document.getElementById('audio-device')
+        const opts = sel.getOptions()
+        const target = opts.find(o => o.value === 'default') || opts[1]
+        sel.value = target.value
+        sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await page.evaluate(() => window.__raceEnded)
+
+    // The open must not report a track that ended during it as active, and
+    // the picker must drop the dead input.
+    await expect.poll(() => page.textContent('#toast'),
+        { timeout: 15_000 * SCALE }).toContain('audio input lost: audio track ended')
+    await expect.poll(() => page.textContent('#audio-status .status-text'),
+        { timeout: 15_000 * SCALE }).toBe('audio off')
+    await expect.poll(() => page.evaluate(() => document.getElementById('audio-device').value),
+        { timeout: 15_000 * SCALE }).toBe('')
+    expect(await page.evaluate(() => window.__visualize.audio.enabled)).toBe(false)
+
+    await context.close()
+})

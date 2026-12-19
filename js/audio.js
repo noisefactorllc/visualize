@@ -185,6 +185,7 @@ export class SharedAudio {
         const abort = new AbortController()
         this._pendingAbort = abort
         let capture, stream, context, source, channels, failure
+        let lost = false
         try {
             if (nativeSyncAudio.isSyncAudioSource(deviceId)) {
                 capture = await this._syncAudio.openSyncAudioSource(deviceId, error => {
@@ -214,12 +215,35 @@ export class SharedAudio {
                 const track = stream.getAudioTracks()[0]
                 this._deviceId = track?.getSettings?.().deviceId || deviceId || ''
                 this._deviceLabel = track?.label || 'default'
+                // A plain input that goes away ends its capture track. Watch
+                // from the moment the track exists, because the open still
+                // awaits context.resume() and the track can end during that
+                // wait. The listener sends the loss to the same recovery the
+                // Sync audio path uses: stop the capture, then clear the
+                // picker and report the loss. An end before the capture goes
+                // live fails the open, so it can never report as active.
+                if (track) {
+                    this._endedTrack = track
+                    this._endedListener = () => {
+                        if (generation !== this._captureGeneration) return
+                        lost = true
+                        if (!this._enabled) return
+                        const error = new Error('audio track ended')
+                        const stopping = this.disable()
+                        const stoppedGeneration = this._captureGeneration
+                        void stopping.then(() => {
+                            if (stoppedGeneration === this._captureGeneration) this._notify(`audio input lost: ${error.message}`, error)
+                        })
+                    }
+                    track.addEventListener('ended', this._endedListener)
+                }
                 context = new AudioContext()
                 source = context.createMediaStreamSource(stream)
             }
             await context.resume()
             abort.signal.throwIfAborted()
             if (failure) throw failure
+            if (lost) throw new Error('audio track ended')
             const analyser = context.createAnalyser()
             analyser.fftSize = 256
             analyser.smoothingTimeConstant = 0.8
@@ -234,46 +258,41 @@ export class SharedAudio {
             this._timeDomainData = new Uint8Array(analyser.fftSize)
             this.refreshDeckStates()
             this._enabled = true
-            // A plain input that goes away ends its capture track. Send that
-            // loss to the same recovery the Sync audio path uses: stop the
-            // capture, then clear the picker and report the loss. Without it
-            // the layer keeps presenting a dead input as active and every
-            // reactive program silently follows silence.
-            const plainTrack = capture ? null : this._stream?.getAudioTracks?.()[0]
-            if (plainTrack) {
-                this._endedTrack = plainTrack
-                this._endedListener = () => {
-                    if (generation !== this._captureGeneration || !this._enabled) return
-                    const error = new Error('audio track ended')
-                    const stopping = this.disable()
-                    const stoppedGeneration = this._captureGeneration
-                    void stopping.then(() => {
-                        if (stoppedGeneration === this._captureGeneration) this._notify(`audio input lost: ${error.message}`, error)
-                    })
-                }
-                plainTrack.addEventListener('ended', this._endedListener)
-            }
             this._loop()
             this._notify(`audio: ${this._deviceLabel}`)
             return true
         } catch (error) {
+            this._detachEndedTrack()
             channels?.stop()
             capture?.bridge.stop()
             stream?.getTracks().forEach(track => track.stop())
             try { source?.disconnect() } catch {}
+            // Decide the report before the close awaits: this attempt's own
+            // failure belongs to the attempt that raised it, and only a
+            // superseding open or stop may suppress it.
+            const stillCurrent = generation === this._captureGeneration
             await context?.close().catch(() => {})
-            if (generation === this._captureGeneration) this._notify(`audio input failed: ${error.message || error.name}`, error)
+            // A track that ended during the open reports as the same loss the
+            // live capture reports, so one surface covers both.
+            const message = error?.message === 'audio track ended'
+                ? `audio input lost: ${error.message}`
+                : `audio input failed: ${error.message || error.name}`
+            if (stillCurrent) this._notify(message, error)
             return false
         }
     }
 
-    async disable() {
-        this._captureGeneration++
+    _detachEndedTrack() {
         if (this._endedTrack && this._endedListener) {
             try { this._endedTrack.removeEventListener('ended', this._endedListener) } catch { /* ignore */ }
         }
         this._endedTrack = null
         this._endedListener = null
+    }
+
+    async disable() {
+        this._captureGeneration++
+        this._detachEndedTrack()
         this._pendingAbort?.abort()
         this._pendingAbort = null
         this._enabled = false
