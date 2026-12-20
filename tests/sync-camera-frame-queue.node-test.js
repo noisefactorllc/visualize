@@ -254,6 +254,60 @@ test('useNativeShm streams frames via subscriber without MediaStreamTrackProcess
     assert.equal(uploads[1].closes, 1)
 })
 
+test('useNativeShm frames the packed canvas rows the ring publishes, with no stride', bounded, async () => {
+    class MockVideoFrame {
+        constructor(buffer, options) {
+            this.buffer = buffer
+            this.options = options
+            this.width = options.codedWidth
+            this.height = options.codedHeight
+            this.timestamp = options.timestamp
+            this.closes = 0
+        }
+        close() { this.closes++ }
+    }
+    globalThis.VideoFrame = MockVideoFrame
+
+    const track = Object.assign(new EventTarget(), { kind: 'video', label: 'Sync Camera', readyState: 'live' })
+    let subscriber = null
+    const uploads = []
+    const errors = []
+
+    const owner = new SyncCameraFrameQueue(track, {
+        useNativeShm: true,
+        shmSubscriber: (cb) => {
+            subscriber = cb
+            return () => {}
+        },
+        isCurrent: () => true,
+        upload: (bitmap) => { uploads.push(bitmap); return { width: bitmap.width, height: bitmap.height } },
+        onError: (err) => errors.push(err)
+    })
+
+    // The native sink copies a padded capture source row by row into the shared
+    // ring, so a published slot holds only the canvas rows, top-down and
+    // packed. The consumer frames those bytes at the delivered size: no inferred
+    // stride, no padding, no channel swap. A consumer that derived a stride
+    // from the delivered length, or that read the rows bottom up, would present
+    // a skewed or flipped picture here.
+    const canvasBytes = 1920 * 1080 * 4
+    const buffer = new ArrayBuffer(canvasBytes)
+    subscriber({ sequence: 1, presentationTimeUs: 9000, width: 1920, height: 1080, buffer })
+    subscriber({ sequence: 2, presentationTimeUs: 9100, width: 1920, height: 1080, buffer: new ArrayBuffer(canvasBytes) })
+    owner.consume()
+
+    assert.equal(errors.length, 0, 'a packed canvas frame must not fail the session')
+    assert.equal(uploads.length, 1)
+    assert.equal(uploads[0].buffer, buffer, 'the frame keeps the delivered bytes without a copy')
+    assert.equal(uploads[0].buffer.byteLength, canvasBytes, 'the ring publishes only the canvas rows')
+    assert.deepEqual(uploads[0].options, {
+        format: 'BGRA', codedWidth: 1920, codedHeight: 1080, timestamp: 9000
+    }, 'the frame carries the delivered size with no stride and no channel swap')
+
+    await owner.stop()
+    assert.equal(uploads[0].closes, 1)
+})
+
 test('useNativeShm delivers frames whose slots the sink skipped, in arrival order', bounded, async () => {
     class MockVideoFrame {
         constructor(buffer, options) {
